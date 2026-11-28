@@ -922,6 +922,26 @@ mod tests {
         assert_eq!(client.name(), "my-cookbook");
     }
 
+    /// A shell-script cookbook in `dir` that prints the payload it receives.
+    /// A child process writes the script, so this one never holds it open for
+    /// writing: another test thread's fork would inherit that descriptor, and
+    /// running the script would then fail with "text file busy".
+    fn payload_echo_cookbook(dir: &std::path::Path) -> Plugin {
+        let script = dir.join("fake-cookbook");
+        let written = Command::new("sh")
+            .arg("-c")
+            .arg(r#"printf '#!/bin/sh\ncat\n' > "$0" && chmod 755 "$0""#)
+            .arg(&script)
+            .status()
+            .expect("run sh");
+        assert!(written.success(), "could not write the fake cookbook");
+        Plugin {
+            name: crate::plugin::PluginName::new("fake").unwrap(),
+            kind: PluginKind::Cookbook,
+            executable: script.to_string_lossy().into_owned(),
+        }
+    }
+
     /// Regression guard for AC #1: "without `.enwiro.toml` present, behavior
     /// is identical to today (user-level files still loaded; no regression)."
     /// With no user-level TOML and no project-level TOML, the SDK must
@@ -931,8 +951,6 @@ mod tests {
     /// (proves the language-agnostic protocol works with no payload).
     #[test]
     fn test_shell_cookbook_receives_defaults_when_no_user_or_project_config() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tempdir = tempfile::tempdir().expect("tempdir");
         let home_dir = tempdir.path().join("home");
         let project_dir = tempdir.path().join("proj");
@@ -940,18 +958,6 @@ mod tests {
         std::fs::create_dir_all(&project_dir).expect("mkdir project");
 
         // Deliberately do NOT write any user or project config files.
-
-        let script = project_dir.join("fake-cookbook");
-        std::fs::write(
-            &script,
-            r#"#!/bin/sh
-payload=$(cat)
-echo "$payload"
-"#,
-        )
-        .expect("write script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod script");
 
         let config = crate::config::ConfigLoader::with_home(home_dir.clone())
             .build_cookbook_config(&project_dir, "cookbook-fake", &["repo_globs"])
@@ -965,11 +971,7 @@ echo "$payload"
             "config from a no-files load must be a JSON object so #[serde(default)] structs deserialize cleanly; got {config:?}"
         );
 
-        let plugin = Plugin {
-            name: crate::plugin::PluginName::new("fake").unwrap(),
-            kind: PluginKind::Cookbook,
-            executable: script.to_string_lossy().into_owned(),
-        };
+        let plugin = payload_echo_cookbook(&project_dir);
         let client =
             CookbookClient::with_metadata_and_config(plugin, CookbookMetadata::default(), config);
 
@@ -991,8 +993,6 @@ echo "$payload"
     /// shell-script cookbook with the full project-walker pipeline.
     #[test]
     fn test_shell_cookbook_receives_merged_project_layer_config() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tempdir = tempfile::tempdir().expect("tempdir");
         let home_dir = tempdir.path().join("home");
         let project_dir = tempdir.path().join("proj");
@@ -1016,19 +1016,6 @@ echo "$payload"
         )
         .expect("write project config");
 
-        // Fake shell-script cookbook that echoes the payload on `cook`.
-        let script = project_dir.join("fake-cookbook");
-        std::fs::write(
-            &script,
-            r#"#!/bin/sh
-payload=$(cat)
-echo "$payload"
-"#,
-        )
-        .expect("write script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod script");
-
         // Resolve config via the SDK's loader with the project as cwd.
         let config = crate::config::ConfigLoader::with_home(home_dir.clone())
             .build_cookbook_config(&project_dir, "cookbook-fake", &["repo_globs"])
@@ -1039,11 +1026,7 @@ echo "$payload"
             project_overridable: vec!["repo_globs".to_string()],
             ..Default::default()
         };
-        let plugin = Plugin {
-            name: crate::plugin::PluginName::new("fake").unwrap(),
-            kind: PluginKind::Cookbook,
-            executable: script.to_string_lossy().into_owned(),
-        };
+        let plugin = payload_echo_cookbook(&project_dir);
         let client = CookbookClient::with_metadata_and_config(plugin, metadata, config);
 
         let stdout = client.cook("anything").expect("cook returns stdout");
