@@ -30,7 +30,7 @@ enwiro-sdk = { workspace = true, features = ["git", "cli"] }
 git2 = "0.21.0"
 tracing.workspace = true
 dirs = "7"
-sha2 = "0.11.1"
+sha2 = "0.11.2"
 hex = "0.4.3"
 
 [dev-dependencies]
