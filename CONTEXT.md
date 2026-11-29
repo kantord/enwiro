@@ -42,7 +42,11 @@ Environments that enwiro's own records connect: the same recipe, the same work
 folder, or one composed from another's recipe or work folder. What lies inside
 a work folder never links them. They are not independent: none is removable
 until every environment connected to it, directly or through others, is
-removable.
+removable. Evergreen environments are the exception.
+
+**Evergreen**:
+A status for an environment that is never finished. It stays, together with
+everything it records, without holding back the environments linked to it.
 
 **Workspace**:
 The window-manager or multiplexer container (i3 workspace, tmux session)

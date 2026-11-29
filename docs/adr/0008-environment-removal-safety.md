@@ -61,6 +61,26 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - ✗ **Rejected - each environment stores the names of those linked to it.**
   Every create or remove would have to update others.
 
+**Removing a linked group by hand**
+
+- ✓ **Chosen - `enw rm` refuses until every member is named.** `-y` never
+  removes an environment the user did not name.
+- ✗ **Rejected - list the group and remove it after one confirmation.**
+
+**A cleanup that keeps a resource partway through a linked group**
+
+- ✓ **Chosen - stop and keep every member's metadata folder.** The user fixes
+  the problem and runs the removal again.
+- ✗ **Rejected - a check-only step in the cookbook contract**, asked of every
+  member before anything is deleted. A new interface for every cookbook.
+
+**An `evergreen` member of a linked group**
+
+- ✓ **Chosen - it does not hold the group back.** It stays with everything it
+  records, and the others can be removed.
+- ✗ **Rejected - it keeps the whole group.** The group would never qualify for
+  pruning.
+
 ## Decision
 
 - Removal protects the user's work in the environment work folder. Each
@@ -78,6 +98,20 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - Linked environments are removable only when every environment connected to
   them, directly or through others, is removable. With `foo`, `bar` and
   `foo+bar`, an active `bar` keeps all three.
+- `enw rm` refuses to remove a linked environment on its own and lists the
+  linked ones. The user removes the group by naming every member.
+- `enw stale prune` removes a linked group when every member qualifies for
+  pruning, apart from the `evergreen` exception.
+- An `evergreen` environment does not hold back the environments linked to it.
+  It stays, and no cleanup is called for anything it records.
+- If any cleanup in the group keeps its resource or fails, every member's
+  metadata folder stays.
+- The whole linked group is what gets removed; no member is primary. The group
+  need not be a tree. Cleanup runs once for each distinct recipe in the
+  members' records, and metadata folders are deleted only after every cleanup
+  succeeds.
+- Cleanups run in a fixed order, such as alphabetical by recipe, and stop at the
+  first one that keeps its resource or fails.
 - A combined environment records each part's recipe and cooked folder when it
   is cooked. A symlink the user adds by hand does not link environments.
 
@@ -91,10 +125,19 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 ### Negative / Trade-offs
 
-- One environment that is not removable keeps its whole linked group on disk.
+- One environment that is not removable, unless it is `evergreen`, keeps its
+  whole linked group on disk.
+- For the `evergreen` exception the core decides to skip a cleanup, and a
+  combined environment can disappear while one of its parts remains.
 - Combined environments cooked before this change have no recorded part
   folders, so only their recipes link them.
 - A wrong "kept" from a cookbook is resolved by hand.
+- If two recipes share a folder and their cleanups judge it differently, the
+  first to run decides.
+- Two different folders made for one recipe cannot be told apart by a cleanup
+  call, so one can be left on disk.
+- A linked group can be left partly cleaned. Until a retry succeeds, some
+  members point to a folder that no longer exists.
 
 ### Risks
 
@@ -105,8 +148,7 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Open questions
 
-- Removing a linked group with `enw rm`: refuse until every member is named, or
-  list the group and remove it after one confirmation?
+- Whether `enw rm` also lets the user leave `evergreen` members unnamed.
 - Files in the metadata folder of an environment that is not `done`. The
   proposal is to keep the environment and list them. Not confirmed.
 - What the Git cookbook counts as unsaved work, for example ignored files,
@@ -123,6 +165,7 @@ Nothing here is implemented yet.
 - `cook_composed_environment` (`enwiro/src/context.rs`) does not record part
   folders cleanly: they appear only among the paths written for isolation.
 - Removal of a combined environment currently runs no cleanup for its parts.
+- `enw rm` takes a single name today, so it has to accept several.
 
 ## Related decisions
 
