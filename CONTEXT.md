@@ -7,9 +7,42 @@ or multiplexer through adapters.
 ## Language
 
 **Environment**:
-A named directory holding a project's working files, in which applications
-can be launched. Its name is derived from the workspace name.
+A named place to do one piece of work, in which applications can be launched.
+It pairs a metadata folder with a work folder. Its name is derived from the
+workspace name.
 _Avoid_: enw (colloquial), workspace (that is the WM-side concept)
+
+**Environment metadata folder**:
+The folder belonging to one environment that holds what is recorded about it.
+_Avoid_: environment folder
+
+**Environment work folder**:
+The folder holding the user's work and data, where an environment's
+applications launch. It is what removal safety protects.
+_Avoid_: main folder, target folder
+
+**Done**:
+A status saying that an environment's work is finished, and a soft permission
+to remove it. It is not enough for removal on its own; an environment that is
+both done and stale can be removed. It means the same whether the user or a
+cookbook set it. The permission covers user files in the
+environment metadata folder. It does not cover losing unsaved work in the
+environment work folder.
+
+**Unsaved work**:
+Work that removing an environment would destroy for good. What counts depends
+on the cookbook, and detecting it is not always reliable.
+
+**Stale**:
+Not used by the user for a long time.
+_Avoid_: old (reads as age since creation)
+
+**Linked environments**:
+Environments that enwiro's own records connect: the same recipe, the same work
+folder, or one composed from another's recipe or work folder. What lies inside
+a work folder never links them. They are not independent: none is removable
+until every environment connected to it, directly or through others, is
+removable.
 
 **Workspace**:
 The window-manager or multiplexer container (i3 workspace, tmux session)
