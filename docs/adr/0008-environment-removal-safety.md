@@ -39,6 +39,22 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - ✗ **Rejected - treating an automatic `done` differently from the user's.**
   `done` has one meaning.
 
+**Metadata folder files of an environment that is not `done`**
+
+- ✓ **Chosen - `enw rm` deletes them after its usual confirmation, as today.**
+  This is deletion the user asked for.
+- ✗ **Rejected - refuse and list the files.** The extra layer belongs to
+  automatic removal.
+- ✗ **Rejected - list the files in the prompt and refuse with `-y`.**
+
+**Ignored files in a Git worktree**
+
+- ✓ **Chosen - they are not unsaved work**, as in `git worktree remove` today.
+- ✗ **Rejected - any ignored file is unsaved work.** Most worktrees hold ignored
+  build output, so removal would often be blocked.
+- ✗ **Rejected - ignored files count unless listed as disposable.** A list to
+  maintain, and unknown names still block removal.
+
 **Resolving a cleanup that keeps a resource wrongly**
 
 - ✓ **Chosen - manual cleanup, as today.**
@@ -74,12 +90,18 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - ✗ **Rejected - a check-only step in the cookbook contract**, asked of every
   member before anything is deleted. A new interface for every cookbook.
 
-**An `evergreen` member of a linked group**
+**What `evergreen` means for removal**
 
-- ✓ **Chosen - it does not hold the group back.** It stays with everything it
-  records, and the others can be removed.
-- ✗ **Rejected - it keeps the whole group.** The group would never qualify for
-  pruning.
+- ✓ **Chosen - it cannot be removed, protects what it records, and links
+  nothing through it.** To remove it, the user first gives it another status.
+- ✗ **Rejected - it keeps its whole linked group.** The group would never
+  qualify for pruning.
+- ✗ **Rejected - `enw rm` removes it when named, as today.** Needs its own rules
+  for naming or leaving out an `evergreen` member.
+- ✗ **Rejected - it stays but still connects others.** One active environment
+  could keep every environment combined with the same `evergreen` part.
+- ✗ **Rejected - one-way links, where it holds what it uses.** One `evergreen`
+  combined environment would block every other combination of its parts.
 
 ## Decision
 
@@ -88,28 +110,38 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   has no tool-specific logic for it.
 - The Git cookbook should also keep a worktree when a worktree nested inside it
   has unsaved work.
+- For the Git cookbook, ignored files are not unsaved work. A nested worktree
+  with unsaved work still counts, even under an ignored path.
 - Files the user or an agent saved in the environment metadata folder are user
-  work. A `done` environment permits deleting them.
+  work. Automatic removal may delete them only from a `done` environment.
+  Explicit removal may delete them whatever the status, as today.
 - `done` means the same whoever set it. Work continued after marking an
   environment `done` is a user error, but the permission still does not cover
   unsaved work in the work folder.
 - Reusing a folder that was cooked earlier for the same recipe is fine. The
   environments that result are not independent.
-- Linked environments are removable only when every environment connected to
-  them, directly or through others, is removable. With `foo`, `bar` and
-  `foo+bar`, an active `bar` keeps all three.
+- Automatic removal takes linked environments only when every environment
+  connected to them, directly or through others, qualifies. With `foo`, `bar`
+  and `foo+bar`, an active `bar` keeps all three.
 - `enw rm` refuses to remove a linked environment on its own and lists the
   linked ones. The user removes the group by naming every member.
 - `enw stale prune` removes a linked group when every member qualifies for
-  pruning, apart from the `evergreen` exception.
-- An `evergreen` environment does not hold back the environments linked to it.
-  It stays, and no cleanup is called for anything it records.
+  pruning.
+- An `evergreen` environment cannot be removed, by `enw rm` or by
+  `enw stale prune`. After the user gives it another status, the normal rules
+  apply to it. A status the user sets is not overwritten by a cookbook.
+- Nothing an `evergreen` environment records is deleted: no cleanup is called
+  for a recipe it records, or for a recipe whose cooked folder it records.
+- An `evergreen` environment is never a member of a linked group, and sharing
+  something it records does not link other environments. With `notes`
+  `evergreen`, an active `bar` does not keep `foo` through `foo+notes` and
+  `bar+notes`.
 - If any cleanup in the group keeps its resource or fails, every member's
   metadata folder stays.
 - The whole linked group is what gets removed; no member is primary. The group
   need not be a tree. Cleanup runs once for each distinct recipe in the
-  members' records, and metadata folders are deleted only after every cleanup
-  succeeds.
+  members' records that no `evergreen` environment protects, and metadata
+  folders are deleted only after every cleanup succeeds.
 - Cleanups run in a fixed order, such as alphabetical by recipe, and stop at the
   first one that keeps its resource or fails.
 - A combined environment records each part's recipe and cooked folder when it
@@ -127,11 +159,19 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 - One environment that is not removable, unless it is `evergreen`, keeps its
   whole linked group on disk.
-- For the `evergreen` exception the core decides to skip a cleanup, and a
-  combined environment can disappear while one of its parts remains.
+- For `evergreen` the core decides to skip a cleanup, and a combined
+  environment can disappear while one of its parts remains.
+- Removing an environment can free no disk space, because an `evergreen`
+  environment protects its folder.
+- If another recipe uses a protected folder, its whole cleanup is skipped.
+  Anything else it created can remain with no environment recording it.
+- Removing an `evergreen` environment takes an extra step.
+- Changing an `evergreen` status changes which environments are linked.
 - Combined environments cooked before this change have no recorded part
   folders, so only their recipes link them.
 - A wrong "kept" from a cookbook is resolved by hand.
+- Removing a Git worktree deletes its ignored files, including local
+  configuration the user may have wanted.
 - If two recipes share a folder and their cleanups judge it differently, the
   first to run decides.
 - Two different folders made for one recipe cannot be told apart by a cleanup
@@ -148,11 +188,8 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Open questions
 
-- Whether `enw rm` also lets the user leave `evergreen` members unnamed.
-- Files in the metadata folder of an environment that is not `done`. The
-  proposal is to keep the environment and list them. Not confirmed.
-- What the Git cookbook counts as unsaved work, for example ignored files,
-  detached commits or an unfinished rebase.
+- Whether the Git cookbook counts detached commits or an unfinished rebase as
+  unsaved work.
 - Whether an issue or pull request worktree switched to another branch should
   be marked `done` automatically.
 - Whether "cooking" means producing a work folder or an environment.
@@ -166,6 +203,8 @@ Nothing here is implemented yet.
   folders cleanly: they appear only among the paths written for isolation.
 - Removal of a combined environment currently runs no cleanup for its parts.
 - `enw rm` takes a single name today, so it has to accept several.
+- `enw rm` removes `evergreen` environments today. `enw stale` already excludes
+  them.
 
 ## Related decisions
 

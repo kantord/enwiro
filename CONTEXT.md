@@ -21,12 +21,19 @@ The folder holding the user's work and data, where an environment's
 applications launch. It is what removal safety protects.
 _Avoid_: main folder, target folder
 
+**Explicit removal**:
+Removal of environments the user names. Asking for it is the permission.
+
+**Automatic removal**:
+Removal of environments that enwiro selects. It needs the extra permission of
+each being both done and stale.
+_Avoid_: pruning (also names a cookbook's cleanup)
+
 **Done**:
 A status saying that an environment's work is finished, and a soft permission
-to remove it. It is not enough for removal on its own; an environment that is
-both done and stale can be removed. It means the same whether the user or a
-cookbook set it. The permission covers user files in the
-environment metadata folder. It does not cover losing unsaved work in the
+to remove it. It is not enough for automatic removal on its own. It means the
+same whether the user or a cookbook set it. The permission covers user files in
+the environment metadata folder. It does not cover losing unsaved work in the
 environment work folder.
 
 **Unsaved work**:
@@ -40,13 +47,14 @@ _Avoid_: old (reads as age since creation)
 **Linked environments**:
 Environments that enwiro's own records connect: the same recipe, the same work
 folder, or one composed from another's recipe or work folder. What lies inside
-a work folder never links them. They are not independent: none is removable
-until every environment connected to it, directly or through others, is
-removable. Evergreen environments are the exception.
+a work folder never links them. They are not independent: explicit removal must
+name all of them, and automatic removal needs all of them to qualify. An
+evergreen environment, and anything it records, links nothing.
 
 **Evergreen**:
-A status for an environment that is never finished. It stays, together with
-everything it records, without holding back the environments linked to it.
+A status for an environment that is never finished. The environment cannot be
+removed while it has this status, nothing it records is deleted, and it keeps no
+other environment from being removed.
 
 **Workspace**:
 The window-manager or multiplexer container (i3 workspace, tmux session)
