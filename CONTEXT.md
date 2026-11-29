@@ -62,7 +62,7 @@ that an environment is presented in. Managed through the adapter.
 _Avoid_: environment
 
 **Recipe**:
-A description of how to create an environment, offered by a cookbook.
+A description of how to produce a work folder, offered by a cookbook.
 
 **Description** (`meta.json` field):
 The one-line label meant to convey an environment's goal in adapter UIs
@@ -82,15 +82,16 @@ today, and is a strictly weaker stand-in for the same idea.
 A plugin that lists recipes and can cook them.
 
 **Cooking**:
-Materializing a recipe into an environment. Synchronous work owned by
+Producing a work folder from a recipe, done by a cookbook. Enwiro then creates
+an environment around one or more cooked folders. Synchronous work owned by
 activation; a cook is either finished or not, there is no observable
 in-progress state.
 _Avoid_: provisioning, preparing (UI copy may say "preparing")
 
 **Activation**:
 Switching to (creating if needed) the workspace for an environment and
-cooking the environment if it does not exist yet. The sole owner of cooking
-in interactive flows.
+creating the environment, which cooks its recipes, if it does not exist yet.
+The sole owner of cooking in interactive flows.
 
 **Adapter**:
 The integration that talks to the window manager or multiplexer: it resolves

@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. The discussion is not finished: see [Open questions](#open-questions).
+Proposed. Not implemented yet.
 
 ## Context
 
@@ -54,6 +54,20 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   build output, so removal would often be blocked.
 - ✗ **Rejected - ignored files count unless listed as disposable.** A list to
   maintain, and unknown names still block removal.
+
+**Detached commits and an unfinished rebase in a Git worktree**
+
+- ✓ **Chosen - they are unsaved work.** The cookbook keeps the worktree and says
+  why.
+- ✗ **Rejected - leave removal to `git worktree remove` alone.** It does not
+  refuse detached commits, which then become unreachable.
+
+**Automatic `done` for a worktree switched to another branch**
+
+- ✓ **Chosen - still marked `done`, as today.** The user can give it another
+  status, which a cookbook does not overwrite.
+- ✗ **Rejected - not marked while on another branch.** The cookbook would have
+  to guess the user's intent.
 
 **Resolving a cleanup that keeps a resource wrongly**
 
@@ -112,14 +126,22 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   has unsaved work.
 - For the Git cookbook, ignored files are not unsaved work. A nested worktree
   with unsaved work still counts, even under an ignored path.
+- For the Git cookbook, commits on no branch, tag or remote branch are unsaved
+  work, and so is an unfinished rebase. The cookbook checks for them itself and
+  reports them as the reason for keeping the worktree, which the cookbook
+  interface already supports.
 - Files the user or an agent saved in the environment metadata folder are user
   work. Automatic removal may delete them only from a `done` environment.
   Explicit removal may delete them whatever the status, as today.
 - `done` means the same whoever set it. Work continued after marking an
   environment `done` is a user error, but the permission still does not cover
   unsaved work in the work folder.
+- An issue or pull request environment is marked `done` from the state of the
+  issue or pull request, whichever branch its worktree is on.
 - Reusing a folder that was cooked earlier for the same recipe is fine. The
   environments that result are not independent.
+- Automatic removal takes only environments that qualify: both `done` and
+  stale, as today.
 - Automatic removal takes linked environments only when every environment
   connected to them, directly or through others, qualifies. With `foo`, `bar`
   and `foo+bar`, an active `bar` keeps all three.
@@ -157,8 +179,8 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 ### Negative / Trade-offs
 
-- One environment that is not removable, unless it is `evergreen`, keeps its
-  whole linked group on disk.
+- One environment that does not qualify for automatic removal, unless it is
+  `evergreen`, keeps its whole linked group on disk.
 - For `evergreen` the core decides to skip a cleanup, and a combined
   environment can disappear while one of its parts remains.
 - Removing an environment can free no disk space, because an `evergreen`
@@ -185,15 +207,6 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   work folder, or a folder that no environment record points to.
 - A Git worktree with no unsaved work that is nested in a removed worktree is
   deleted, and an environment pointing at it is left dangling.
-
-## Open questions
-
-- Whether the Git cookbook counts detached commits or an unfinished rebase as
-  unsaved work.
-- Whether an issue or pull request worktree switched to another branch should
-  be marked `done` automatically.
-- Whether "cooking" means producing a work folder or an environment.
-  `CONTEXT.md` says environment; the cookbook `cook` command returns a folder.
 
 ## Implementation notes
 
