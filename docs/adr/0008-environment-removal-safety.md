@@ -47,6 +47,13 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   automatic removal.
 - ✗ **Rejected - list the files in the prompt and refuse with `-y`.**
 
+**Real files in a combined environment's work folder**
+
+- ✓ **Chosen - automatic removal keeps the environment; `enw rm` deletes them,
+  as today.** `done` does not cover losing work in a work folder.
+- ✗ **Rejected - both delete them, as today.** Work saved there is lost without
+  the user asking for removal.
+
 **Ignored files in a Git worktree**
 
 - ✓ **Chosen - they are not unsaved work**, as in `git worktree remove` today.
@@ -54,6 +61,14 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   build output, so removal would often be blocked.
 - ✗ **Rejected - ignored files count unless listed as disposable.** A list to
   maintain, and unknown names still block removal.
+
+**Worktrees nested inside a removed Git worktree**
+
+- ✓ **Chosen - not checked, as today.**
+- ✗ **Rejected - keep the worktree if a nested worktree of the same repository
+  has unsaved work.**
+- ✗ **Rejected - also search for nested checkouts of other repositories.**
+  Slower, and more code.
 
 **Detached commits and an unfinished rebase in a Git worktree**
 
@@ -122,10 +137,11 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - Removal protects the user's work in the environment work folder. Each
   cookbook decides what counts as unsaved work there, as best it can. The core
   has no tool-specific logic for it.
-- The Git cookbook should also keep a worktree when a worktree nested inside it
-  has unsaved work.
-- For the Git cookbook, ignored files are not unsaved work. A nested worktree
-  with unsaved work still counts, even under an ignored path.
+- The Git cookbook does not look for worktrees nested inside the one it removes.
+- No cookbook checks a combined environment's work folder, so enwiro does: a
+  combined environment whose work folder holds anything other than links does
+  not qualify for automatic removal. Explicit removal deletes it, as today.
+- For the Git cookbook, ignored files are not unsaved work.
 - For the Git cookbook, commits on no branch, tag or remote branch are unsaved
   work, and so is an unfinished rebase. The cookbook checks for them itself and
   reports them as the reason for keeping the worktree, which the cookbook
@@ -140,6 +156,8 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   issue or pull request, whichever branch its worktree is on.
 - Reusing a folder that was cooked earlier for the same recipe is fine. The
   environments that result are not independent.
+- Two records name the same recipe only if both the cookbook and the recipe name
+  match.
 - Automatic removal takes only environments that qualify: both `done` and
   stale, as today.
 - Automatic removal takes linked environments only when every environment
@@ -154,6 +172,7 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   apply to it. A status the user sets is not overwritten by a cookbook.
 - Nothing an `evergreen` environment records is deleted: no cleanup is called
   for a recipe it records, or for a recipe whose cooked folder it records.
+  Removal prints a line for each cleanup it skips for this reason.
 - An `evergreen` environment is never a member of a linked group, and sharing
   something it records does not link other environments. With `notes`
   `evergreen`, an active `bar` does not keep `foo` through `foo+notes` and
@@ -188,9 +207,12 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - If another recipe uses a protected folder, its whole cleanup is skipped.
   Anything else it created can remain with no environment recording it.
 - Removing an `evergreen` environment takes an extra step.
+- Any real file in a combined environment's work folder, such as a tool's local
+  settings, blocks its automatic removal.
 - Changing an `evergreen` status changes which environments are linked.
-- Combined environments cooked before this change have no recorded part
-  folders, so only their recipes link them.
+- Combined environments cooked before this change get no special handling. They
+  link to nothing and their parts are not cleaned up, because there are barely
+  any of them.
 - A wrong "kept" from a cookbook is resolved by hand.
 - Removing a Git worktree deletes its ignored files, including local
   configuration the user may have wanted.
@@ -205,8 +227,9 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 - A cookbook script can delete a folder that contains another environment's
   work folder, or a folder that no environment record points to.
-- A Git worktree with no unsaved work that is nested in a removed worktree is
-  deleted, and an environment pointing at it is left dangling.
+- A worktree nested under an ignored path in a removed worktree is deleted with
+  it, including uncommitted work. An environment pointing at it is left
+  dangling.
 
 ## Implementation notes
 
