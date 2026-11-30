@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.14](https://github.com/kantord/enwiro/compare/enwiro-gui-v0.1.13...enwiro-gui-v0.1.14) - 2026-11-30
+
+### Fixed
+
+- *(deps)* update patch updates ([#948](https://github.com/kantord/enwiro/pull/948))
+- *(deps)* update patch updates ([#944](https://github.com/kantord/enwiro/pull/944))
+- *(deps)* update patch updates ([#940](https://github.com/kantord/enwiro/pull/940))
+
+### Other
+
+- *(deps)* update dependency vite to v8.4.0 ([#958](https://github.com/kantord/enwiro/pull/958))
+- *(deps)* update patch updates ([#956](https://github.com/kantord/enwiro/pull/956))
+- *(deps)* update dependency @types/react to v19.3.3 ([#952](https://github.com/kantord/enwiro/pull/952))
+
 ## [0.1.13](https://github.com/kantord/enwiro/compare/enwiro-gui-v0.1.12...enwiro-gui-v0.1.13) - 2026-11-25
 
 ### Other
