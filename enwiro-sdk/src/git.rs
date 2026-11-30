@@ -9,8 +9,24 @@
 //! same safe way.
 
 use std::path::Path;
+use std::process::{Command, Output};
 
 use crate::cookbook::PruneOutcome;
+
+/// Variables git sets for its hooks, which would point a command at another
+/// repository than the one named with `-C`.
+const GIT_LOCATION_VARS: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+];
+
+/// What an unfinished rebase or `git am` leaves in a worktree's git directory.
+const REBASE_STATE_DIRS: [&str; 2] = ["rebase-merge", "rebase-apply"];
+
+/// Marks a [`REBASE_STATE_DIRS`] entry as belonging to `git am`.
+const AM_MARKER: &str = "applying";
 
 /// Remove a worktree via `git worktree remove`, run from inside its base
 /// repository. Deliberately shells out to the real `git` binary rather
@@ -19,12 +35,18 @@ use crate::cookbook::PruneOutcome;
 /// check this needs, and reimplementing that check risks missing an edge
 /// case the CLI already handles correctly.
 ///
+/// That check only looks at files, so a worktree holding history that
+/// removal would lose is kept first (see [`history_at_risk`]). Ignored
+/// files and worktrees nested inside this one are not checked.
+///
 /// Reports the outcome as a [`PruneOutcome`]: removed, or kept with a
 /// one-line, human-readable reason (see [`kept_reason`]).
 pub fn remove_worktree(repo_path: &Path, worktree_path: &Path) -> std::io::Result<PruneOutcome> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    if let Some(reason) = history_at_risk(worktree_path) {
+        return Ok(PruneOutcome::Kept { reason });
+    }
+
+    let output = git_in(repo_path)
         .arg("worktree")
         .arg("remove")
         .arg(worktree_path)
@@ -43,20 +65,125 @@ pub fn remove_worktree(repo_path: &Path, worktree_path: &Path) -> std::io::Resul
     })
 }
 
-/// One actionable line out of `git worktree remove`'s stderr, which is
-/// noisy (it repeats the path, and can run to several lines). Known shapes
-/// get a manual fix the user can paste; anything else keeps git's first
-/// line, so an unexpected failure is still reported rather than hidden.
-fn kept_reason(repo_path: &Path, worktree_path: &Path, stderr: &str) -> String {
+fn git_in(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir);
+    for variable in GIT_LOCATION_VARS {
+        command.env_remove(variable);
+    }
+    command
+}
+
+/// Why removing `worktree_path` would lose an unfinished rebase or commits
+/// that no branch, tag or remote branch reaches. `None` when neither is at
+/// risk. A check that cannot run counts as a reason to keep the worktree.
+fn history_at_risk(worktree_path: &Path) -> Option<String> {
+    // Not a worktree at all: `git worktree remove` reports that itself, and
+    // git commands run here would answer for an enclosing repository.
+    if !worktree_path.join(".git").exists() {
+        return None;
+    }
+    check_history(worktree_path).unwrap_or_else(|error| {
+        let path = worktree_path.display();
+        Some(format!("could not check {path} for unsaved work: {error}"))
+    })
+}
+
+fn check_history(worktree_path: &Path) -> Result<Option<String>, String> {
+    // A paused rebase also has a detached HEAD, so it is checked first.
+    if let Some(reason) = unfinished_rebase(worktree_path)? {
+        return Ok(Some(reason));
+    }
+    unreachable_commits(worktree_path)
+}
+
+fn unfinished_rebase(worktree_path: &Path) -> Result<Option<String>, String> {
+    let output = run_git(worktree_path, &["rev-parse", "--absolute-git-dir"])?;
+    if !output.status.success() {
+        return Err(first_error_line(&output));
+    }
+    let git_dir = Path::new(String::from_utf8_lossy(&output.stdout).trim_end()).to_path_buf();
+    let Some(state_dir) = REBASE_STATE_DIRS
+        .iter()
+        .map(|name| git_dir.join(name))
+        .find(|candidate| candidate.is_dir())
+    else {
+        return Ok(None);
+    };
+    let (operation, command) = if state_dir.join(AM_MARKER).exists() {
+        ("git am", "am")
+    } else {
+        ("rebase", "rebase")
+    };
+    let path = worktree_path.display();
+    Ok(Some(format!(
+        "unfinished {operation} in {path} - finish it with: git -C '{path}' {command} --continue, \
+         or drop it with: git -C '{path}' {command} --abort"
+    )))
+}
+
+fn unreachable_commits(worktree_path: &Path) -> Result<Option<String>, String> {
+    let head = run_git(worktree_path, &["symbolic-ref", "-q", "HEAD"])?;
+    match head.status.code() {
+        // HEAD is on a branch, which outlives the worktree.
+        Some(0) => return Ok(None),
+        // `-q` exits 1, silently, for a detached HEAD.
+        Some(1) => {}
+        _ => return Err(first_error_line(&head)),
+    }
+    let containing = run_git(
+        worktree_path,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--contains=HEAD",
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ],
+    )?;
+    if !containing.status.success() {
+        return Err(first_error_line(&containing));
+    }
+    if !containing.stdout.is_empty() {
+        return Ok(None);
+    }
+    let path = worktree_path.display();
+    Ok(Some(format!(
+        "commits on no branch in {path} - keep them with: git -C '{path}' switch -c <branch-name>"
+    )))
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<Output, String> {
+    git_in(dir)
+        .args(args)
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))
+}
+
+/// The first non-empty line of git's stderr, without its severity prefix.
+fn first_error_line(output: &Output) -> String {
+    error_message(&String::from_utf8_lossy(&output.stderr)).to_string()
+}
+
+fn error_message(stderr: &str) -> &str {
     let first_line = stderr
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    let message = first_line
+    first_line
         .strip_prefix("fatal: ")
         .or_else(|| first_line.strip_prefix("error: "))
-        .unwrap_or(first_line);
+        .unwrap_or(first_line)
+}
+
+/// One actionable line out of `git worktree remove`'s stderr, which is
+/// noisy (it repeats the path, and can run to several lines). Known shapes
+/// get a manual fix the user can paste; anything else keeps git's first
+/// line, so an unexpected failure is still reported rather than hidden.
+fn kept_reason(repo_path: &Path, worktree_path: &Path, stderr: &str) -> String {
+    let message = error_message(stderr);
     let path = worktree_path.display().to_string();
     let repo = repo_path.display();
 
@@ -179,6 +306,107 @@ mod tests {
             "must hint the fix, got: {reason}"
         );
         assert!(wt_path.exists(), "dirty worktree must survive");
+    }
+
+    /// A repository with one clean worktree on the branch `feature`.
+    fn repo_and_worktree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo_path = tmp.path().join("repo");
+        let repo = repo_with_commit(&repo_path);
+        let wt_path = tmp.path().join("wt");
+        add_worktree(&repo, "feature", &wt_path);
+        (tmp, repo_path, wt_path)
+    }
+
+    /// Detach the worktree's HEAD onto a new commit that no ref reaches.
+    fn commit_on_detached_head(wt_path: &Path) -> git2::Oid {
+        let repo = git2::Repository::open(wt_path).unwrap();
+        let sig = git2::Signature::now("Test", "test@test.com").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.set_head_detached(parent.id()).unwrap();
+        let tree = parent.tree().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "detached work", &tree, &[&parent])
+            .unwrap()
+    }
+
+    fn expect_kept(repo_path: &Path, wt_path: &Path) -> String {
+        let outcome = remove_worktree(repo_path, wt_path).unwrap();
+        let PruneOutcome::Kept { reason } = outcome else {
+            panic!("the worktree must be kept, got: {outcome:?}");
+        };
+        assert!(wt_path.exists(), "a kept worktree must survive");
+        reason
+    }
+
+    #[test]
+    fn keeps_a_worktree_with_commits_on_no_branch() {
+        let (_tmp, repo_path, wt_path) = repo_and_worktree();
+        commit_on_detached_head(&wt_path);
+
+        let reason = expect_kept(&repo_path, &wt_path);
+
+        assert!(reason.contains("commits on no branch"), "got: {reason}");
+        assert!(
+            reason.contains("switch -c"),
+            "must hint the fix, got: {reason}"
+        );
+    }
+
+    #[test]
+    fn removes_a_detached_worktree_whose_commit_a_remote_branch_reaches() {
+        let (_tmp, repo_path, wt_path) = repo_and_worktree();
+        let commit = commit_on_detached_head(&wt_path);
+        git2::Repository::open(&repo_path)
+            .unwrap()
+            .reference("refs/remotes/origin/pushed", commit, false, "test")
+            .unwrap();
+
+        let outcome = remove_worktree(&repo_path, &wt_path).unwrap();
+
+        assert_eq!(outcome, PruneOutcome::Removed);
+    }
+
+    #[test]
+    fn keeps_a_clean_worktree_with_an_unfinished_rebase() {
+        let (_tmp, repo_path, wt_path) = repo_and_worktree();
+        let git_dir = git2::Repository::open(&wt_path)
+            .unwrap()
+            .path()
+            .to_path_buf();
+        std::fs::create_dir(git_dir.join("rebase-merge")).unwrap();
+
+        let reason = expect_kept(&repo_path, &wt_path);
+
+        assert!(reason.contains("unfinished rebase"), "got: {reason}");
+        assert!(
+            reason.contains("rebase --abort"),
+            "must hint the fix, got: {reason}"
+        );
+    }
+
+    #[test]
+    fn names_git_am_when_that_is_what_is_unfinished() {
+        let (_tmp, repo_path, wt_path) = repo_and_worktree();
+        let git_dir = git2::Repository::open(&wt_path)
+            .unwrap()
+            .path()
+            .to_path_buf();
+        std::fs::create_dir(git_dir.join("rebase-apply")).unwrap();
+        std::fs::write(git_dir.join("rebase-apply").join("applying"), b"").unwrap();
+
+        let reason = expect_kept(&repo_path, &wt_path);
+
+        assert!(reason.contains("am --abort"), "got: {reason}");
+    }
+
+    #[test]
+    fn keeps_a_worktree_it_cannot_check() {
+        let (_tmp, repo_path, wt_path) = repo_and_worktree();
+        std::fs::write(wt_path.join(".git"), b"gitdir: /nonexistent\n").unwrap();
+
+        let reason = expect_kept(&repo_path, &wt_path);
+
+        assert!(reason.contains("could not check"), "got: {reason}");
     }
 
     const REPO: &str = "/home/u/repo";

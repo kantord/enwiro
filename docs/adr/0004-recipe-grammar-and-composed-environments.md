@@ -154,6 +154,8 @@ named by the expression itself, which the filesystem accepts as-is.
   *wrapping* (#715); composition deliberately does not use it.
 - ADR-0003: pattern recipes are how parts of an expression resolve to
   unlisted names; the alphabet gate tightens `match_name`.
+- [ADR-0008](0008-environment-removal-safety.md): removal links a composed
+  env to the environments sharing its parts, and cleans the parts up.
 
 ## References
 

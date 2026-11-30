@@ -1,13 +1,17 @@
 use anyhow::{Context, bail};
+use std::collections::BTreeSet;
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use crate::commands::rm::{RemoveOutcome, remove_env, write_outcome};
+use crate::commands::rm::{GroupRemoval, RemoveOutcome, remove_group, write_removal};
 use crate::context::CommandContext;
-use crate::environments::Environment;
+use crate::environments::{Environment, resolve_project_symlink};
+use crate::links::EnvIndex;
 use crate::status_display::{colorize_status, status_label};
-use enwiro_daemon::meta::Status;
+use enwiro_daemon::meta::{Status, load_env_meta};
 use enwiro_sdk::process::ENWIRO_ENV_VAR;
+use enwiro_sdk::recipe_expr::COMPOSED_COOKBOOK_NAME;
 
 const DEFAULT_STALE_DAYS: i64 = 30;
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -34,11 +38,16 @@ pub enum StaleCommand {
         long_about = "Remove environments that are both stale and whose status is \
                       `done` (merged/closed). Other stale environments (active, \
                       waiting, ready, or unknown status) are left untouched. Each \
-                      removed environment's owning cookbook is given a chance to \
-                      clean up whatever it materialized for it (e.g. a git \
-                      worktree). An environment whose cookbook cannot fully \
-                      clean up (e.g. a worktree with uncommitted changes) is \
-                      kept and reported, and the command then exits non-zero."
+                      recipe a removed environment was cooked from is given a chance \
+                      to clean up (e.g. a git worktree). An environment whose \
+                      cookbook cannot fully clean up (e.g. a worktree with \
+                      uncommitted changes) is kept and reported, and the command \
+                      then exits non-zero.\n\n\
+                      Environments that share a recipe or a work folder are linked, \
+                      as is a composed environment with its parts. They are removed \
+                      only when all of them are done and stale, and kept together. A \
+                      composed environment whose work folder holds anything but \
+                      links is never removed here."
     )]
     Prune(StalePruneArgs),
 }
@@ -188,14 +197,28 @@ fn stale_prune<W: Write>(
         return Ok(());
     }
 
-    if !args.yes {
+    let workspaces_directory = Path::new(&context.config.workspaces_directory).to_path_buf();
+    let active_env = std::env::var(ENWIRO_ENV_VAR).ok();
+    let mut index = EnvIndex::load(&workspaces_directory)?;
+    let mut selection = select_groups(
+        &workspaces_directory,
+        &index,
+        &done_names,
+        active_env.as_deref(),
+    );
+    for line in &selection.skipped {
+        writeln!(context.writer, "{line}").context("Could not write to output")?;
+    }
+
+    let removable: Vec<&String> = selection.removable.iter().flatten().collect();
+    if !args.yes && !removable.is_empty() {
         writeln!(
             context.writer,
             "The following {} done environment(s) will be removed:",
-            done_names.len()
+            removable.len()
         )
         .context("Could not write to output")?;
-        for name in &done_names {
+        for name in &removable {
             writeln!(context.writer, "  {name}").context("Could not write to output")?;
         }
         match crate::confirm::confirm("Remove them?") {
@@ -209,37 +232,30 @@ fn stale_prune<W: Write>(
                 return Ok(());
             }
         }
+        // Environments can be created or marked while the prompt waits.
+        index = EnvIndex::load(&workspaces_directory)?;
+        for line in selection.drop_changed(&index) {
+            writeln!(context.writer, "{line}").context("Could not write to output")?;
+        }
     }
 
-    let workspaces_directory = Path::new(&context.config.workspaces_directory).to_path_buf();
-    let active_env = std::env::var(ENWIRO_ENV_VAR).ok();
-    let mut tally = PruneTally::default();
-    for name in done_names {
-        if active_env.as_deref() == Some(name) {
-            writeln!(context.writer, "- {name}  skipped (active)")
-                .context("Could not write to output")?;
-            tally.skipped += 1;
-            continue;
-        }
-        // The confirmation above already covered the whole batch, so
-        // `remove_env` is told `yes: true` here to skip its own per-item
-        // prompt.
-        match remove_env(
-            &workspaces_directory,
-            name,
-            true,
-            active_env.as_deref(),
-            &context.cookbooks,
-        ) {
-            Ok(outcome) => {
-                write_outcome(&mut context.writer, name, &outcome)?;
-                tally.record(&outcome);
+    let mut tally = PruneTally {
+        skipped: selection.skipped.len(),
+        ..Default::default()
+    };
+    for group in &selection.removable {
+        match remove_group(&workspaces_directory, &index, group, &context.cookbooks) {
+            Ok(removal) => {
+                write_removal(&mut context.writer, group, &removal)?;
+                tally.record(&removal, group.len());
             }
             Err(err) => {
-                // The env could not be removed at all, so it is still there.
-                writeln!(context.writer, "✗ {name}  failed: {err:#}")
-                    .context("Could not write to output")?;
-                tally.kept += 1;
+                // The group could not be removed in full.
+                for name in group {
+                    writeln!(context.writer, "✗ {name}  failed: {err:#}")
+                        .context("Could not write to output")?;
+                }
+                tally.kept += group.len();
             }
         }
     }
@@ -255,25 +271,144 @@ fn stale_prune<W: Write>(
     Ok(())
 }
 
+/// The linked groups `stale prune` can remove, and a line for each done,
+/// stale environment it has to leave.
+#[derive(Default)]
+struct Selection {
+    removable: Vec<BTreeSet<String>>,
+    skipped: Vec<String>,
+}
+
+impl Selection {
+    /// Give up every group that is no longer the one the user confirmed,
+    /// returning a line for each environment that gives up.
+    fn drop_changed(&mut self, index: &EnvIndex) -> Vec<String> {
+        let (unchanged, changed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.removable)
+            .into_iter()
+            .partition(|group| {
+                group
+                    .iter()
+                    .all(|name| !index.is_evergreen(name) && index.linked_group(name) == *group)
+            });
+        self.removable = unchanged;
+        let lines: Vec<String> = changed
+            .iter()
+            .flatten()
+            .map(|name| format!("- {name}  skipped (changed while waiting)"))
+            .collect();
+        self.skipped.extend(lines.iter().cloned());
+        lines
+    }
+}
+
+/// Why one environment holds back its whole linked group.
+struct Blocker {
+    name: String,
+    why: String,
+}
+
+fn select_groups(
+    workspaces_directory: &Path,
+    index: &EnvIndex,
+    done_names: &[&str],
+    active_env: Option<&str>,
+) -> Selection {
+    let done: BTreeSet<&str> = done_names.iter().copied().collect();
+    let mut seen = BTreeSet::new();
+    let mut selection = Selection::default();
+    for name in done_names {
+        if seen.contains(*name) {
+            continue;
+        }
+        let group = index.linked_group(name);
+        seen.extend(group.iter().cloned());
+        match find_blocker(workspaces_directory, &group, &done, active_env) {
+            None => selection.removable.push(group),
+            Some(blocker) => {
+                let held = group.iter().filter(|member| done.contains(member.as_str()));
+                selection
+                    .skipped
+                    .extend(held.map(|member| skip_line(member, &blocker)));
+            }
+        }
+    }
+    selection
+}
+
+fn find_blocker(
+    workspaces_directory: &Path,
+    group: &BTreeSet<String>,
+    done: &BTreeSet<&str>,
+    active_env: Option<&str>,
+) -> Option<Blocker> {
+    let blocker = |name: &String, why: String| Blocker {
+        name: name.clone(),
+        why,
+    };
+    if let Some(name) = group.iter().find(|name| Some(name.as_str()) == active_env) {
+        return Some(blocker(name, "active".to_string()));
+    }
+    if let Some(name) = group.iter().find(|name| !done.contains(name.as_str())) {
+        return Some(blocker(name, "not done and stale".to_string()));
+    }
+    group.iter().find_map(|name| {
+        unsaved_in_wrapper(&workspaces_directory.join(name), name).map(|why| blocker(name, why))
+    })
+}
+
+fn skip_line(name: &str, blocker: &Blocker) -> String {
+    let Blocker { name: other, why } = blocker;
+    if name == other {
+        format!("- {name}  skipped ({why})")
+    } else {
+        format!("- {name}  skipped (linked to {other}: {why})")
+    }
+}
+
+/// A composed environment's work folder is its own wrapper, which no cookbook
+/// checks for unsaved work. It should hold only the links to its parts, so
+/// anything else there is taken to be the user's. `None` for other
+/// environments.
+fn unsaved_in_wrapper(env_dir: &Path, name: &str) -> Option<String> {
+    if load_env_meta(env_dir).cookbook.as_deref() != Some(COMPOSED_COOKBOOK_NAME) {
+        return None;
+    }
+    let wrapper = resolve_project_symlink(env_dir, name)?;
+    let unreadable = || Some("work folder cannot be read".to_string());
+    let Ok(entries) = fs::read_dir(wrapper) else {
+        return unreadable();
+    };
+    let mut foreign = Vec::new();
+    for entry in entries {
+        let Ok((entry, file_type)) = entry.and_then(|e| Ok((e.file_name(), e.file_type()?))) else {
+            return unreadable();
+        };
+        if !file_type.is_symlink() {
+            foreign.push(entry.to_string_lossy().into_owned());
+        }
+    }
+    foreign
+        .into_iter()
+        .min()
+        .map(|entry| format!("work folder holds '{entry}'"))
+}
+
 /// What happened to each of the environments `stale prune` went through,
 /// for the closing summary line and the exit status.
 #[derive(Default)]
 struct PruneTally {
     removed: usize,
-    /// Left in place: the cookbook kept its resource, its cleanup failed, or
+    /// Left in place: a cookbook kept its resource, its cleanup failed, or
     /// removal failed.
     kept: usize,
     skipped: usize,
 }
 
 impl PruneTally {
-    fn record(&mut self, outcome: &RemoveOutcome) {
-        match outcome {
-            RemoveOutcome::Removed => self.removed += 1,
-            RemoveOutcome::Kept { .. } => self.kept += 1,
-            // Unreachable here (`yes: true` never prompts); counted so a
-            // future caller that prompts can't silently drop an env.
-            RemoveOutcome::Aborted => self.skipped += 1,
+    fn record(&mut self, removal: &GroupRemoval, environments: usize) {
+        match removal.outcome {
+            RemoveOutcome::Removed => self.removed += environments,
+            RemoveOutcome::Kept { .. } => self.kept += environments,
         }
     }
 }
@@ -929,6 +1064,155 @@ mod tests {
         assert!(
             !context_object.exit_failure,
             "skipping the active env is expected, not a failure"
+        );
+    }
+
+    /// A done environment idle for `idle_days`, cooked from `recipe`.
+    fn done_env(context: &mut FakeContext, name: &str, recipe: &str, idle_days: i64) {
+        context.create_mock_environment(name);
+        let now = crate::usage_stats::now_timestamp();
+        write_meta(
+            &Path::new(&context.config.workspaces_directory).join(name),
+            &EnvStats {
+                signals: UserIntentSignals {
+                    activation_buffer: vec![(now - idle_days * SECONDS_PER_DAY, 1.0)],
+                    ..Default::default()
+                },
+                status: Some(Status::Done { outcome: None }),
+                cookbook: Some("git".to_string()),
+                recipe: Some(recipe.to_string()),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// A done, stale composed environment with an empty wrapper folder.
+    fn done_composed_env(context: &mut FakeContext, name: &str) -> std::path::PathBuf {
+        done_env(context, name, name, 60);
+        let env_dir = Path::new(&context.config.workspaces_directory).join(name);
+        let wrapper = env_dir.join(name);
+        std::fs::remove_file(&wrapper).unwrap();
+        std::fs::create_dir(&wrapper).unwrap();
+        let mut meta = load_env_meta(&env_dir);
+        meta.cookbook = Some(COMPOSED_COOKBOOK_NAME.to_string());
+        meta.main_folder = Some(name.to_string());
+        write_meta(&env_dir, &meta);
+        wrapper
+    }
+
+    #[rstest]
+    fn test_stale_prune_removes_a_linked_group_that_qualifies_as_a_whole(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        done_env(&mut context, "foo", "repo@x", 60);
+        done_env(&mut context, "alias", "repo@x", 40);
+
+        stale(&mut context, prune(30, true)).unwrap();
+
+        assert!(!temp_dir.path().join("foo").exists());
+        assert!(!temp_dir.path().join("alias").exists());
+        let output = context.get_output();
+        assert!(
+            output.contains("Removed 2, kept 0, skipped 0."),
+            "got: {output}"
+        );
+    }
+
+    #[rstest]
+    fn test_stale_prune_leaves_a_group_with_a_member_that_is_not_stale(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        done_env(&mut context, "foo", "repo@x", 60);
+        done_env(&mut context, "fresh", "repo@x", 1);
+
+        stale(&mut context, prune(30, true)).unwrap();
+
+        assert!(temp_dir.path().join("foo").exists());
+        assert!(temp_dir.path().join("fresh").exists());
+        let output = context.get_output();
+        assert!(
+            output.contains("- foo  skipped (linked to fresh: not done and stale)")
+                && output.contains("Removed 0, kept 0, skipped 1."),
+            "got: {output}"
+        );
+        assert!(!context.exit_failure);
+    }
+
+    #[rstest]
+    fn test_stale_prune_keeps_a_composed_env_with_a_real_file_in_its_work_folder(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        let wrapper = done_composed_env(&mut context, "a+b");
+        std::fs::write(wrapper.join("notes.md"), b"mine").unwrap();
+
+        stale(&mut context, prune(30, true)).unwrap();
+
+        assert!(wrapper.join("notes.md").exists());
+        let output = context.get_output();
+        assert!(
+            output.contains("- a+b  skipped (work folder holds 'notes.md')"),
+            "got: {output}"
+        );
+        assert!(temp_dir.path().join("a+b").exists());
+    }
+
+    #[rstest]
+    fn test_stale_prune_removes_a_composed_env_holding_only_links(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        let wrapper = done_composed_env(&mut context, "a+b");
+        std::os::unix::fs::symlink(temp_dir.path(), wrapper.join("a")).unwrap();
+
+        stale(&mut context, prune(30, true)).unwrap();
+
+        assert!(!temp_dir.path().join("a+b").exists());
+        assert!(temp_dir.path().exists());
+    }
+
+    #[rstest]
+    fn test_stale_prune_gives_up_a_group_that_changed_after_it_was_selected(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        done_env(&mut context, "foo", "repo@x", 60);
+        done_env(&mut context, "bar", "repo@y", 60);
+        let index = EnvIndex::load(temp_dir.path()).unwrap();
+        let mut selection = select_groups(temp_dir.path(), &index, &["bar", "foo"], None);
+        done_env(&mut context, "late", "repo@x", 0);
+
+        let lines = selection.drop_changed(&EnvIndex::load(temp_dir.path()).unwrap());
+
+        assert_eq!(lines, ["- foo  skipped (changed while waiting)"]);
+        assert_eq!(selection.removable, [BTreeSet::from(["bar".to_string()])]);
+    }
+
+    #[rstest]
+    fn test_stale_prune_skips_every_env_linked_to_the_active_one(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        done_env(&mut context, "current", "repo@x", 60);
+        done_env(&mut context, "other", "repo@x", 60);
+        let index = EnvIndex::load(temp_dir.path()).unwrap();
+
+        let selection = select_groups(
+            temp_dir.path(),
+            &index,
+            &["current", "other"],
+            Some("current"),
+        );
+
+        assert!(selection.removable.is_empty());
+        assert_eq!(
+            selection.skipped,
+            [
+                "- current  skipped (active)",
+                "- other  skipped (linked to current: active)"
+            ]
         );
     }
 

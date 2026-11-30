@@ -65,6 +65,11 @@ pub struct EnvStats {
     /// same-named symlink is always used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_folder: Option<String>,
+    /// What a composed environment (#375) was cooked from, one entry per
+    /// part: removal links and cleans up by these (ADR-0008). Empty for
+    /// every other environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<CookedPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -79,6 +84,15 @@ pub struct EnvStats {
 }
 
 pub use enwiro_sdk::goal::GoalDetail;
+
+/// One part of a composed environment, as it was cooked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookedPart {
+    pub cookbook: String,
+    pub recipe: String,
+    /// The folder the cookbook returned, canonicalized.
+    pub folder: String,
+}
 
 /// Who last wrote an environment's `description` (ADR-0006).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +299,9 @@ pub fn record_prep_per_env(env_dir: &Path) {
 /// one (#756): `None` leaves whatever goal is already recorded untouched, so
 /// a manually-set goal (`enw goal set`) survives a re-cook of a recipe that
 /// doesn't have a goal opinion.
+///
+/// `parts` is cleared, since this cook replaces whatever was there before;
+/// a composed cook records its own with [`record_composed_parts_per_env`].
 pub fn record_cook_metadata_per_env(
     env_dir: &Path,
     cookbook: &str,
@@ -297,6 +314,7 @@ pub fn record_cook_metadata_per_env(
     meta.cookbook = Some(cookbook.to_string());
     meta.recipe = Some(recipe.to_string());
     meta.main_folder = Some(main_folder.to_string());
+    meta.parts.clear();
     if let Some(d) = description {
         meta.description = Some(d.to_string());
         meta.description_source = Some(DescriptionSource::Auto);
@@ -304,6 +322,15 @@ pub fn record_cook_metadata_per_env(
     if let Some(g) = goal {
         meta.goal = Some(g.clone());
     }
+    if let Err(e) = save_env_meta(env_dir, &meta) {
+        tracing::warn!(error = %e, "Could not save environment metadata");
+    }
+}
+
+/// Record what a composed environment was cooked from. Best-effort.
+pub fn record_composed_parts_per_env(env_dir: &Path, parts: Vec<CookedPart>) {
+    let mut meta = load_env_meta(env_dir);
+    meta.parts = parts;
     if let Err(e) = save_env_meta(env_dir, &meta) {
         tracing::warn!(error = %e, "Could not save environment metadata");
     }
@@ -435,6 +462,35 @@ mod tests {
             1,
             "prep_buffer must hold only the latest event"
         );
+    }
+
+    fn part(recipe: &str) -> CookedPart {
+        CookedPart {
+            cookbook: "git".to_string(),
+            recipe: recipe.to_string(),
+            folder: format!("/work/{recipe}"),
+        }
+    }
+
+    #[test]
+    fn composed_parts_are_saved_and_cleared_by_the_next_cook() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_dir = dir.path().join("my-project");
+        fs::create_dir(&env_dir).unwrap();
+
+        record_composed_parts_per_env(&env_dir, vec![part("a"), part("b")]);
+        assert_eq!(load_env_meta(&env_dir).parts, vec![part("a"), part("b")]);
+
+        record_cook_metadata_per_env(&env_dir, "git", "a", None, None, "my-project");
+        assert!(load_env_meta(&env_dir).parts.is_empty());
+    }
+
+    #[test]
+    fn meta_without_parts_still_loads() {
+        let meta: EnvStats =
+            serde_json::from_str(r#"{"cookbook":"composed","recipe":"a+b"}"#).unwrap();
+        assert_eq!(meta.recipe.as_deref(), Some("a+b"));
+        assert!(meta.parts.is_empty());
     }
 
     #[test]

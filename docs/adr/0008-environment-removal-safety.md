@@ -2,21 +2,21 @@
 
 ## Status
 
-Proposed. Not implemented yet.
+Accepted.
 
 ## Context
 
 Several environments can use one work folder: aliases
 (`enw activate NAME=RECIPE`) and combined environments (ADR-0004) reuse what a
-recipe cooked earlier. `remove_env` (`enwiro/src/commands/rm.rs`) never looks at
-other environments: it runs the cleanup for one environment's recipe and
-deletes that environment's metadata folder. Removing one environment can
-therefore delete a folder another one still uses.
+recipe cooked earlier. Before this decision, removal never looked at other
+environments: it ran the cleanup for one environment's recipe and deleted that
+environment's metadata folder. Removing one environment could therefore delete
+a folder another one still used.
 
-The Git cleanup relies on plain `git worktree remove`
+The Git cleanup relied on plain `git worktree remove`
 (`enwiro-sdk/src/git.rs`). It refuses a worktree with modified or untracked
-files, but does not protect uncommitted work in a worktree nested under an
-ignored path.
+files, but not one with detached commits or a paused rebase, and it does not
+protect uncommitted work in a worktree nested under an ignored path.
 
 The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
@@ -233,14 +233,16 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Implementation notes
 
-Nothing here is implemented yet.
-
-- `cook_composed_environment` (`enwiro/src/context.rs`) does not record part
-  folders cleanly: they appear only among the paths written for isolation.
-- Removal of a combined environment currently runs no cleanup for its parts.
-- `enw rm` takes a single name today, so it has to accept several.
-- `enw rm` removes `evergreen` environments today. `enw stale` already excludes
-  them.
+- `enwiro/src/links.rs` derives linked groups and cleanups from the records;
+  `remove_group` (`enwiro/src/commands/rm.rs`) removes one group for both
+  commands.
+- `unsaved_in_wrapper` (`enwiro/src/commands/stale.rs`) is the combined work
+  folder check.
+- `cook_composed_environment` (`enwiro/src/context.rs`) records each part in
+  the `parts` field of `meta.json`. A daemon older than that field drops it when
+  rewriting the file, so it must be restarted on upgrade.
+- The Git checks are in `remove_worktree` (`enwiro-sdk/src/git.rs`), shared by
+  the git and github cookbooks.
 
 ## Related decisions
 

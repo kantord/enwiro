@@ -183,6 +183,7 @@ impl<W: Write> CommandContext<W> {
             None,
             None,
         );
+        self.save_composed_parts(&flat_name, parts, &cooked_parts);
         let env = self.create_composed_wrapper(env_name, &flat_parts, &cooked_parts)?;
         self.write_composed_external_paths(&flat_name, parts, &cooked_parts);
         mark_via_daemon(&flat_name, "active", enwiro_sdk::rpc::MarkSource::Auto);
@@ -334,6 +335,30 @@ impl<W: Write> CommandContext<W> {
             goal,
             env_name,
         );
+    }
+
+    /// Record each part's cookbook, recipe and folder, which removal needs to
+    /// link and clean up the parts (ADR-0008).
+    fn save_composed_parts(
+        &self,
+        flat_name: &str,
+        parts: &[String],
+        cooked_parts: &[CookedRecipe],
+    ) {
+        let env_dir = Path::new(&self.config.workspaces_directory).join(flat_name);
+        let records = parts
+            .iter()
+            .zip(cooked_parts)
+            .map(|(part, cooked)| crate::usage_stats::CookedPart {
+                cookbook: cooked.cookbook.name().to_string(),
+                recipe: part.clone(),
+                folder: std::fs::canonicalize(&cooked.path)
+                    .ok()
+                    .and_then(|path| path.to_str().map(str::to_string))
+                    .unwrap_or_else(|| cooked.path.clone()),
+            })
+            .collect();
+        crate::usage_stats::record_composed_parts_per_env(&env_dir, records);
     }
 
     /// Run every discovered Garnish plugin against the cooked project;
@@ -1118,6 +1143,15 @@ mod tests {
         assert_eq!(meta.cookbook.as_deref(), Some("composed"));
         assert_eq!(meta.recipe.as_deref(), Some("foo+bar"));
         assert_eq!(meta.main_folder.as_deref(), Some("foo+bar"));
+        let part = |recipe: &str, target: &Path| crate::usage_stats::CookedPart {
+            cookbook: "git".to_string(),
+            recipe: recipe.to_string(),
+            folder: target.canonicalize().unwrap().to_str().unwrap().to_string(),
+        };
+        assert_eq!(
+            meta.parts,
+            vec![part("foo", &foo_target), part("bar", &bar_target)]
+        );
     }
 
     #[rstest]

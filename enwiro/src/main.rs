@@ -2,6 +2,7 @@ mod commands;
 mod confirm;
 mod context;
 mod environments;
+mod links;
 mod notifier;
 mod progress;
 mod status_display;

@@ -47,7 +47,7 @@ This document contains the help content for the `enw` command-line program.
 * `mark` — Set the status of the current environment
 * `meta` — Refresh environment metadata resolved once at cook time
 * `prep` — Cook (if needed) and print the env path; no adapter contact
-* `rm` — Remove an environment
+* `rm` — Remove environments
 * `run` — Run a command via the active environment's adapter
 * `shell` — Run your shell inside the current environment, waiting while it is being prepared. Intended as a terminal emulator's configured shell: with no environment it degrades to the plain shell.
 * `stale` — List or remove environments that have not been used in a while
@@ -226,13 +226,17 @@ Cook (if needed) and print the env path; no adapter contact
 
 ## `enw rm`
 
-Remove an environment
+Remove environments, after each recipe they were cooked from has had a chance to clean up (e.g. a git worktree).
 
-**Usage:** `enw rm [OPTIONS] <NAME>`
+Environments that share a recipe or a work folder are linked, as is a composed environment with its parts. Name all of them to remove any. If one cleanup keeps its resource or fails, every linked environment is kept.
+
+An `evergreen` environment cannot be removed until it has another status, and nothing it uses is cleaned up.
+
+**Usage:** `enw rm [OPTIONS] <NAME>...`
 
 ###### **Arguments:**
 
-* `<NAME>`
+* `<NAME>` — Environments to remove
 
 ###### **Options:**
 
@@ -304,7 +308,9 @@ Environments with an `evergreen` status are never listed, regardless of --days -
 
 ## `enw stale prune`
 
-Remove environments that are both stale and whose status is `done` (merged/closed). Other stale environments (active, waiting, ready, or unknown status) are left untouched. Each removed environment's owning cookbook is given a chance to clean up whatever it materialized for it (e.g. a git worktree). An environment whose cookbook cannot fully clean up (e.g. a worktree with uncommitted changes) is kept and reported, and the command then exits non-zero.
+Remove environments that are both stale and whose status is `done` (merged/closed). Other stale environments (active, waiting, ready, or unknown status) are left untouched. Each recipe a removed environment was cooked from is given a chance to clean up (e.g. a git worktree). An environment whose cookbook cannot fully clean up (e.g. a worktree with uncommitted changes) is kept and reported, and the command then exits non-zero.
+
+Environments that share a recipe or a work folder are linked, as is a composed environment with its parts. They are removed only when all of them are done and stale, and kept together. A composed environment whose work folder holds anything but links is never removed here.
 
 **Usage:** `enw stale prune [OPTIONS]`
 
