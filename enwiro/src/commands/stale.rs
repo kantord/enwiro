@@ -171,13 +171,7 @@ fn stale_prune<W: Write>(
     args: StalePruneArgs,
 ) -> anyhow::Result<()> {
     let entries = compute_stale_entries(context, args.days)?;
-    let done_names: Vec<&str> = entries
-        .iter()
-        .filter(|e| matches!(e.status, Some(Status::Done { .. })))
-        .map(|e| e.name.as_str())
-        .collect();
-
-    if done_names.is_empty() {
+    if done_names(&entries).is_empty() {
         if entries.is_empty() {
             writeln!(
                 context.writer,
@@ -203,7 +197,7 @@ fn stale_prune<W: Write>(
     let mut selection = select_groups(
         &workspaces_directory,
         &index,
-        &done_names,
+        &done_names(&entries),
         active_env.as_deref(),
     );
     for line in &selection.skipped {
@@ -232,9 +226,16 @@ fn stale_prune<W: Write>(
                 return Ok(());
             }
         }
-        // Environments can be created or marked while the prompt waits.
+        // Anything can change while the prompt waits: statuses, use, links
+        // and files. Only what still qualifies is removed.
         index = EnvIndex::load(&workspaces_directory)?;
-        for line in selection.drop_changed(&index) {
+        let current = select_groups(
+            &workspaces_directory,
+            &index,
+            &done_names(&compute_stale_entries(context, args.days)?),
+            active_env.as_deref(),
+        );
+        for line in selection.keep_still_removable(&current) {
             writeln!(context.writer, "{line}").context("Could not write to output")?;
         }
     }
@@ -244,20 +245,9 @@ fn stale_prune<W: Write>(
         ..Default::default()
     };
     for group in &selection.removable {
-        match remove_group(&workspaces_directory, &index, group, &context.cookbooks) {
-            Ok(removal) => {
-                write_removal(&mut context.writer, group, &removal)?;
-                tally.record(&removal, group.len());
-            }
-            Err(err) => {
-                // The group could not be removed in full.
-                for name in group {
-                    writeln!(context.writer, "✗ {name}  failed: {err:#}")
-                        .context("Could not write to output")?;
-                }
-                tally.kept += group.len();
-            }
-        }
+        let removal = remove_group(&workspaces_directory, &index, group, &context.cookbooks);
+        write_removal(&mut context.writer, &removal)?;
+        tally.record(&removal);
     }
 
     writeln!(
@@ -280,17 +270,13 @@ struct Selection {
 }
 
 impl Selection {
-    /// Give up every group that is no longer the one the user confirmed,
-    /// returning a line for each environment that gives up.
-    fn drop_changed(&mut self, index: &EnvIndex) -> Vec<String> {
-        let (unchanged, changed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.removable)
+    /// Give up every group that `current` would no longer remove in the same
+    /// form, returning a line for each environment given up.
+    fn keep_still_removable(&mut self, current: &Selection) -> Vec<String> {
+        let (still, changed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.removable)
             .into_iter()
-            .partition(|group| {
-                group
-                    .iter()
-                    .all(|name| !index.is_evergreen(name) && index.linked_group(name) == *group)
-            });
-        self.removable = unchanged;
+            .partition(|group| current.removable.contains(group));
+        self.removable = still;
         let lines: Vec<String> = changed
             .iter()
             .flatten()
@@ -305,6 +291,15 @@ impl Selection {
 struct Blocker {
     name: String,
     why: String,
+}
+
+/// The stale environments that are also `done`.
+fn done_names(entries: &[StaleEntry]) -> Vec<&str> {
+    entries
+        .iter()
+        .filter(|e| matches!(e.status, Some(Status::Done { .. })))
+        .map(|e| e.name.as_str())
+        .collect()
 }
 
 fn select_groups(
@@ -405,10 +400,12 @@ struct PruneTally {
 }
 
 impl PruneTally {
-    fn record(&mut self, removal: &GroupRemoval, environments: usize) {
-        match removal.outcome {
-            RemoveOutcome::Removed => self.removed += environments,
-            RemoveOutcome::Kept { .. } => self.kept += environments,
+    fn record(&mut self, removal: &GroupRemoval) {
+        for (_, outcome) in &removal.outcomes {
+            match outcome {
+                RemoveOutcome::Removed => self.removed += 1,
+                RemoveOutcome::Kept { .. } | RemoveOutcome::Failed { .. } => self.kept += 1,
+            }
         }
     }
 }
@@ -1173,21 +1170,45 @@ mod tests {
         assert!(temp_dir.path().exists());
     }
 
+    fn selection_now(context: &mut FakeContext) -> Selection {
+        let workspaces = Path::new(&context.config.workspaces_directory).to_path_buf();
+        let index = EnvIndex::load(&workspaces).unwrap();
+        let entries = compute_stale_entries(context, 30).unwrap();
+        select_groups(&workspaces, &index, &done_names(&entries), None)
+    }
+
     #[rstest]
-    fn test_stale_prune_gives_up_a_group_that_changed_after_it_was_selected(
+    fn test_stale_prune_gives_up_whatever_changed_after_it_was_selected(
         context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
     ) {
-        let (temp_dir, mut context, _, _) = context_object;
-        done_env(&mut context, "foo", "repo@x", 60);
-        done_env(&mut context, "bar", "repo@y", 60);
-        let index = EnvIndex::load(temp_dir.path()).unwrap();
-        let mut selection = select_groups(temp_dir.path(), &index, &["bar", "foo"], None);
-        done_env(&mut context, "late", "repo@x", 0);
+        let (_temp_dir, mut context, _, _) = context_object;
+        for name in ["kept", "linked", "reopened", "used"] {
+            done_env(&mut context, name, name, 60);
+        }
+        let wrapper = done_composed_env(&mut context, "a+b");
+        let mut selection = selection_now(&mut context);
 
-        let lines = selection.drop_changed(&EnvIndex::load(temp_dir.path()).unwrap());
+        done_env(&mut context, "late", "linked", 0);
+        let reopened = Path::new(&context.config.workspaces_directory).join("reopened");
+        let mut meta = load_env_meta(&reopened);
+        meta.status = None;
+        write_meta(&reopened, &meta);
+        let used = Path::new(&context.config.workspaces_directory).join("used");
+        let mut meta = load_env_meta(&used);
+        meta.signals.activation_buffer = vec![(crate::usage_stats::now_timestamp(), 1.0)];
+        write_meta(&used, &meta);
+        std::fs::write(wrapper.join("notes.md"), b"mine").unwrap();
 
-        assert_eq!(lines, ["- foo  skipped (changed while waiting)"]);
-        assert_eq!(selection.removable, [BTreeSet::from(["bar".to_string()])]);
+        let current = selection_now(&mut context);
+        let mut lines = selection.keep_still_removable(&current);
+        lines.sort();
+
+        assert_eq!(
+            lines,
+            ["a+b", "linked", "reopened", "used"]
+                .map(|name| format!("- {name}  skipped (changed while waiting)"))
+        );
+        assert_eq!(selection.removable, [BTreeSet::from(["kept".to_string()])]);
     }
 
     #[rstest]

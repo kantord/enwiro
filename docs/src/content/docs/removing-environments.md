@@ -19,13 +19,24 @@ example because the worktree has uncommitted changes. Enwiro then keeps the
 environment, prints the reason, and you can run the removal again once you have
 dealt with it.
 
-Anything you saved in the environment's own folder under `~/.enwiro_envs`, such
-as notes, is deleted with the environment. What its links point at is not.
+Two kinds of files can be deleted:
+
+- Anything in the environment's metadata folder under `~/.enwiro_envs`, such as
+  notes you saved there.
+- Whatever the cookbook cleans up. For a
+  [git worktree](/cookbooks/available-cookbooks/git/#removing-a-branch-environment)
+  that is the folder you worked in, including its ignored files.
+
+Enwiro removes nothing if it cannot read the metadata of any environment. The
+error names the file to fix or delete.
+
+After upgrading enwiro, restart `enwiro-daemon`. An older daemon that is still
+running forgets the parts of composed environments.
 
 ## Linked environments
 
 Environments are linked when they were cooked from the same recipe or use the
-same folder. A combined environment such as `foo+bar` is also linked to every
+same folder. A composed environment such as `foo+bar` is also linked to every
 environment that uses `foo` or `bar`. Linked environments are removed together:
 
 - `enw rm` refuses to remove only some of them and prints the command that
@@ -34,11 +45,11 @@ environment that uses `foo` or `bar`. Linked environments are removed together:
   unused.
 - If one cleanup refuses or fails, all of them are kept.
 
-Removing a combined environment cleans up its parts. Combined environments
+Removing a composed environment cleans up its parts. Composed environments
 created with an older version of enwiro did not record their parts, so these are
 left on disk.
 
-`enw stale prune` never removes a combined environment whose folder holds files
+`enw stale prune` never removes a composed environment whose folder holds files
 or folders of its own, besides the links to its parts. `enw rm` does, and
 deletes them.
 

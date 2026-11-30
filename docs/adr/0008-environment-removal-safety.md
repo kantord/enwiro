@@ -7,7 +7,7 @@ Accepted.
 ## Context
 
 Several environments can use one work folder: aliases
-(`enw activate NAME=RECIPE`) and combined environments (ADR-0004) reuse what a
+(`enw activate NAME=RECIPE`) and composed environments (ADR-0004) reuse what a
 recipe cooked earlier. Before this decision, removal never looked at other
 environments: it ran the cleanup for one environment's recipe and deleted that
 environment's metadata folder. Removing one environment could therefore delete
@@ -45,9 +45,10 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   This is deletion the user asked for.
 - ✗ **Rejected - refuse and list the files.** The extra layer belongs to
   automatic removal.
-- ✗ **Rejected - list the files in the prompt and refuse with `-y`.**
+- ✗ **Rejected - list the files in the prompt and refuse with `-y`.** The same
+  extra layer, for explicit removal.
 
-**Real files in a combined environment's work folder**
+**Real files in a composed environment's work folder**
 
 - ✓ **Chosen - automatic removal keeps the environment; `enw rm` deletes them,
   as today.** `done` does not cover losing work in a work folder.
@@ -124,13 +125,13 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - ✓ **Chosen - it cannot be removed, protects what it records, and links
   nothing through it.** To remove it, the user first gives it another status.
 - ✗ **Rejected - it keeps its whole linked group.** The group would never
-  qualify for pruning.
+  qualify for automatic removal.
 - ✗ **Rejected - `enw rm` removes it when named, as today.** Needs its own rules
   for naming or leaving out an `evergreen` member.
 - ✗ **Rejected - it stays but still connects others.** One active environment
-  could keep every environment combined with the same `evergreen` part.
+  could keep every environment composed with the same `evergreen` part.
 - ✗ **Rejected - one-way links, where it holds what it uses.** One `evergreen`
-  combined environment would block every other combination of its parts.
+  composed environment would block every other combination of its parts.
 
 ## Decision
 
@@ -138,8 +139,8 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   cookbook decides what counts as unsaved work there, as best it can. The core
   has no tool-specific logic for it.
 - The Git cookbook does not look for worktrees nested inside the one it removes.
-- No cookbook checks a combined environment's work folder, so enwiro does: a
-  combined environment whose work folder holds anything other than links does
+- No cookbook checks a composed environment's work folder, so enwiro does: a
+  composed environment whose work folder holds anything other than links does
   not qualify for automatic removal. Explicit removal deletes it, as today.
 - For the Git cookbook, ignored files are not unsaved work.
 - For the Git cookbook, commits on no branch, tag or remote branch are unsaved
@@ -165,8 +166,7 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   and `foo+bar`, an active `bar` keeps all three.
 - `enw rm` refuses to remove a linked environment on its own and lists the
   linked ones. The user removes the group by naming every member.
-- `enw stale prune` removes a linked group when every member qualifies for
-  pruning.
+- `enw stale prune` removes a linked group when every member qualifies.
 - An `evergreen` environment cannot be removed, by `enw rm` or by
   `enw stale prune`. After the user gives it another status, the normal rules
   apply to it. A status the user sets is not overwritten by a cookbook.
@@ -179,13 +179,17 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   `bar+notes`.
 - If any cleanup in the group keeps its resource or fails, every member's
   metadata folder stays.
+- Nothing is removed while any environment's metadata cannot be read, since it
+  could be `evergreen` or linked.
+- After a confirmation prompt, links and statuses are read again, and automatic
+  removal drops whatever no longer qualifies.
 - The whole linked group is what gets removed; no member is primary. The group
   need not be a tree. Cleanup runs once for each distinct recipe in the
   members' records that no `evergreen` environment protects, and metadata
   folders are deleted only after every cleanup succeeds.
 - Cleanups run in a fixed order, such as alphabetical by recipe, and stop at the
   first one that keeps its resource or fails.
-- A combined environment records each part's recipe and cooked folder when it
+- A composed environment records each part's recipe and cooked folder when it
   is cooked. A symlink the user adds by hand does not link environments.
 
 ## Consequences
@@ -200,17 +204,17 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 - One environment that does not qualify for automatic removal, unless it is
   `evergreen`, keeps its whole linked group on disk.
-- For `evergreen` the core decides to skip a cleanup, and a combined
+- For `evergreen` the core decides to skip a cleanup, and a composed
   environment can disappear while one of its parts remains.
 - Removing an environment can free no disk space, because an `evergreen`
   environment protects its folder.
 - If another recipe uses a protected folder, its whole cleanup is skipped.
   Anything else it created can remain with no environment recording it.
 - Removing an `evergreen` environment takes an extra step.
-- Any real file in a combined environment's work folder, such as a tool's local
+- Any real file in a composed environment's work folder, such as a tool's local
   settings, blocks its automatic removal.
 - Changing an `evergreen` status changes which environments are linked.
-- Combined environments cooked before this change get no special handling. They
+- Composed environments cooked before this change get no special handling. They
   link to nothing and their parts are not cleaned up, because there are barely
   any of them.
 - A wrong "kept" from a cookbook is resolved by hand.
@@ -236,7 +240,7 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - `enwiro/src/links.rs` derives linked groups and cleanups from the records;
   `remove_group` (`enwiro/src/commands/rm.rs`) removes one group for both
   commands.
-- `unsaved_in_wrapper` (`enwiro/src/commands/stale.rs`) is the combined work
+- `unsaved_in_wrapper` (`enwiro/src/commands/stale.rs`) is the composed work
   folder check.
 - `cook_composed_environment` (`enwiro/src/context.rs`) records each part in
   the `parts` field of `meta.json`. A daemon older than that field drops it when
@@ -246,7 +250,7 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Related decisions
 
-- [ADR-0004](0004-recipe-grammar-and-composed-environments.md): combined
+- [ADR-0004](0004-recipe-grammar-and-composed-environments.md): composed
   environments share their parts' folders.
 - [ADR-0007](0007-cookbook-prune-capability.md): a failed cleanup keeps the
   environment.

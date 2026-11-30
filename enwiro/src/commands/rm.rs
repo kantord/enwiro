@@ -65,6 +65,10 @@ pub(crate) enum RemoveOutcome {
     Kept {
         reason: String,
     },
+    /// Its cleanups finished, but its own directory could not be deleted.
+    Failed {
+        reason: String,
+    },
 }
 
 impl RemoveOutcome {
@@ -73,7 +77,7 @@ impl RemoveOutcome {
     pub(crate) fn needs_attention(&self) -> bool {
         match self {
             RemoveOutcome::Removed => false,
-            RemoveOutcome::Kept { .. } => true,
+            RemoveOutcome::Kept { .. } | RemoveOutcome::Failed { .. } => true,
         }
     }
 }
@@ -81,7 +85,9 @@ impl RemoveOutcome {
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct GroupRemoval {
-    pub outcome: RemoveOutcome,
+    /// What became of each member. One cleanup refusal keeps them all, but
+    /// deleting them afterwards can fail for some and not others.
+    pub outcomes: Vec<(String, RemoveOutcome)>,
     /// Cleanups skipped because an `evergreen` environment needs the resource.
     pub protected: Vec<Protected>,
 }
@@ -96,21 +102,24 @@ pub(crate) fn write_outcome<W: Write>(
     match outcome {
         RemoveOutcome::Removed => writeln!(writer, "✓ {name}"),
         RemoveOutcome::Kept { reason } => writeln!(writer, "✗ {name}  kept: {reason}"),
+        RemoveOutcome::Failed { reason } => writeln!(writer, "✗ {name}  failed: {reason}"),
     }
     .context("Could not write to output")
 }
 
-/// Report every member of a removed or kept group, then what was left on disk
-/// on purpose.
+/// Report every member of a group, then what was left on disk on purpose.
 pub(crate) fn write_removal<W: Write>(
     writer: &mut W,
-    group: &BTreeSet<String>,
     removal: &GroupRemoval,
 ) -> anyhow::Result<()> {
-    for name in group {
-        write_outcome(writer, name, &removal.outcome)?;
+    for (name, outcome) in &removal.outcomes {
+        write_outcome(writer, name, outcome)?;
     }
-    if removal.outcome == RemoveOutcome::Removed {
+    let any_removed = removal
+        .outcomes
+        .iter()
+        .any(|(_, outcome)| *outcome == RemoveOutcome::Removed);
+    if any_removed {
         for Protected { recipe, by } in &removal.protected {
             writeln!(writer, "  kept {recipe}: used by evergreen env {by}")
                 .context("Could not write to output")?;
@@ -152,9 +161,12 @@ fn remove_named<W: Write>(
 
     let mut needs_attention = false;
     for group in &groups {
-        let removal = remove_group(workspaces_directory, &index, group, cookbooks)?;
-        write_removal(writer, group, &removal)?;
-        needs_attention |= removal.outcome.needs_attention();
+        let removal = remove_group(workspaces_directory, &index, group, cookbooks);
+        write_removal(writer, &removal)?;
+        needs_attention |= removal
+            .outcomes
+            .iter()
+            .any(|(_, outcome)| outcome.needs_attention());
     }
     Ok(needs_attention)
 }
@@ -232,7 +244,7 @@ pub(crate) fn remove_group(
     index: &EnvIndex,
     group: &BTreeSet<String>,
     cookbooks: &[Box<dyn CookbookTrait>],
-) -> anyhow::Result<GroupRemoval> {
+) -> GroupRemoval {
     let cleanups = index.cleanups(group);
     let env_paths: Vec<_> = group
         .iter()
@@ -242,23 +254,29 @@ pub(crate) fn remove_group(
     let cleanup = with_spinner(&format!("cleaning up {}...", quoted_list(group)), || {
         run_cleanups(&cleanups.run, cookbooks)
     });
-    let outcome = match cleanup {
-        Ok(Some(reason)) => RemoveOutcome::Kept { reason },
-        Err(err) => RemoveOutcome::Kept {
-            reason: failed_cleanup_reason(&err, &env_paths),
-        },
-        Ok(None) => {
-            for (name, env_path) in group.iter().zip(&env_paths) {
-                delete_env(name, env_path)?;
-            }
-            RemoveOutcome::Removed
-        }
+    let kept = match cleanup {
+        Ok(None) => None,
+        Ok(Some(reason)) => Some(reason),
+        Err(err) => Some(failed_cleanup_reason(&err, &env_paths)),
     };
+    let outcomes = group
+        .iter()
+        .zip(&env_paths)
+        .map(|(name, env_path)| {
+            let outcome = match &kept {
+                Some(reason) => RemoveOutcome::Kept {
+                    reason: reason.clone(),
+                },
+                None => delete_env(name, env_path),
+            };
+            (name.clone(), outcome)
+        })
+        .collect();
 
-    Ok(GroupRemoval {
-        outcome,
+    GroupRemoval {
+        outcomes,
         protected: cleanups.protected,
-    })
+    }
 }
 
 /// Why a group whose cleanup failed was kept, and the way out if the cleanup
@@ -300,15 +318,20 @@ fn run_cleanups(
 
 /// Delete an environment's own directory, or the link of a legacy one. What
 /// links inside it point at is left alone.
-fn delete_env(name: &str, env_path: &Path) -> anyhow::Result<()> {
-    let meta = fs::symlink_metadata(env_path)
-        .with_context(|| format!("Environment \"{name}\" does not exist"))?;
-    if meta.is_dir() {
-        fs::remove_dir_all(env_path)
-    } else {
-        fs::remove_file(env_path)
+fn delete_env(name: &str, env_path: &Path) -> RemoveOutcome {
+    let deleted = fs::symlink_metadata(env_path).and_then(|meta| {
+        if meta.is_dir() {
+            fs::remove_dir_all(env_path)
+        } else {
+            fs::remove_file(env_path)
+        }
+    });
+    match deleted {
+        Ok(()) => RemoveOutcome::Removed,
+        Err(error) => RemoveOutcome::Failed {
+            reason: format!("cleaned up, but '{name}' could not be deleted: {error}"),
+        },
     }
-    .with_context(|| format!("Could not remove env '{name}'"))
 }
 
 #[cfg(test)]
@@ -951,6 +974,34 @@ mod tests {
 
         assert!(err.to_string().contains("is evergreen"), "got: {err}");
         assert!(linked.exists("notes"));
+    }
+
+    #[rstest]
+    fn reports_each_env_truthfully_when_deleting_one_fails(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut linked = Linked::new(context_object);
+        linked.env("a", "repo@x");
+        linked.env("b", "repo@x");
+        let locked = linked.workspaces().join("b").join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("file"), b"").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let run = linked.remove(&["a", "b"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let run = run.unwrap();
+
+        assert!(
+            run.output
+                .starts_with("✓ a\n✗ b  failed: cleaned up, but 'b' could not be deleted: "),
+            "got: {}",
+            run.output
+        );
+        assert!(run.needs_attention);
+        assert!(!linked.exists("a") && linked.exists("b"));
     }
 
     #[test]

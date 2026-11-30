@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use enwiro_daemon::meta::{Status, load_env_meta};
+use enwiro_daemon::meta::{EnvStats, Status, load_env_meta, try_load_env_meta};
 use enwiro_sdk::recipe_expr::COMPOSED_COOKBOOK_NAME;
 
 use crate::environments::resolve_project_symlink;
@@ -63,6 +63,8 @@ pub(crate) struct EnvIndex {
 }
 
 impl EnvIndex {
+    /// Fails if any environment's metadata cannot be read: it could be
+    /// `evergreen`, or link to the environments being removed.
     pub(crate) fn load(workspaces_directory: &Path) -> anyhow::Result<Self> {
         let entries = fs::read_dir(workspaces_directory).with_context(|| {
             format!(
@@ -82,7 +84,7 @@ impl EnvIndex {
             let records = if file_type.is_symlink() {
                 legacy_records(&entry.path())
             } else if file_type.is_dir() {
-                directory_records(&entry.path(), &name)
+                directory_records(&entry.path(), &name)?
             } else {
                 continue;
             };
@@ -196,7 +198,7 @@ impl EnvIndex {
 /// with a recorded recipe: a `meta.json` there may be the project's own.
 fn legacy_records(link: &Path) -> EnvRecords {
     EnvRecords {
-        evergreen: is_evergreen_at(link),
+        evergreen: is_evergreen(&load_env_meta(link)),
         records: vec![Record {
             recipe: None,
             folder: link_target(link),
@@ -204,9 +206,14 @@ fn legacy_records(link: &Path) -> EnvRecords {
     }
 }
 
-fn directory_records(env_dir: &Path, name: &str) -> EnvRecords {
-    let evergreen = is_evergreen_at(env_dir);
-    let meta = load_env_meta(env_dir);
+fn directory_records(env_dir: &Path, name: &str) -> anyhow::Result<EnvRecords> {
+    let meta = try_load_env_meta(env_dir).with_context(|| {
+        format!(
+            "Could not read {}, so nothing can be removed safely - fix or delete that file",
+            env_dir.join("meta.json").display()
+        )
+    })?;
+    let evergreen = is_evergreen(&meta);
     let records = if meta.cookbook.as_deref() == Some(COMPOSED_COOKBOOK_NAME) {
         // The wrapper folder is the environment's own; its parts are what
         // other environments can share.
@@ -217,7 +224,9 @@ fn directory_records(env_dir: &Path, name: &str) -> EnvRecords {
                     name: part.recipe,
                     cookbook: part.cookbook,
                 }),
-                folder: Some(PathBuf::from(part.folder)),
+                // Resolved again, as the folder may have moved since the
+                // cook and left a link behind.
+                folder: Some(fs::canonicalize(&part.folder).unwrap_or_else(|_| part.folder.into())),
             })
             .collect()
     } else {
@@ -231,7 +240,7 @@ fn directory_records(env_dir: &Path, name: &str) -> EnvRecords {
         let folder = resolve_project_symlink(env_dir, name).and_then(|link| link_target(&link));
         vec![Record { recipe, folder }]
     };
-    EnvRecords { evergreen, records }
+    Ok(EnvRecords { evergreen, records })
 }
 
 /// Where `path` leads: resolved if it exists, otherwise as the link spells it,
@@ -244,8 +253,8 @@ fn link_target(path: &Path) -> Option<PathBuf> {
     })
 }
 
-fn is_evergreen_at(env_dir: &Path) -> bool {
-    matches!(load_env_meta(env_dir).status, Some(Status::Evergreen))
+fn is_evergreen(meta: &EnvStats) -> bool {
+    matches!(meta.status, Some(Status::Evergreen))
 }
 
 #[cfg(test)]
@@ -446,6 +455,53 @@ mod tests {
         }
 
         assert_eq!(ws.index().linked_group("a"), names(&["a"]));
+    }
+
+    #[test]
+    fn unreadable_metadata_stops_the_whole_index_from_loading() {
+        let ws = Workspaces::new();
+        ws.plain("foo", "foo");
+        ws.plain("broken", "broken");
+        fs::write(ws.envs().join("broken").join("meta.json"), "{not json").unwrap();
+
+        let error = EnvIndex::load(&ws.envs()).unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("broken/meta.json"),
+            "got: {error:#}"
+        );
+    }
+
+    #[test]
+    fn a_legacy_environment_ignores_an_unreadable_project_meta_json() {
+        let ws = Workspaces::new();
+        let folder = ws.folder("foo");
+        fs::write(folder.join("meta.json"), "{not json").unwrap();
+        std::os::unix::fs::symlink(&folder, ws.envs().join("legacy")).unwrap();
+
+        assert!(ws.index().contains("legacy"));
+    }
+
+    #[test]
+    fn a_moved_part_folder_still_links_through_the_link_left_behind() {
+        let ws = Workspaces::new();
+        ws.composed("foo+bar", &["foo", "bar"], Some(Status::Evergreen));
+        let old = ws.folder("foo");
+        let new = old.with_file_name("moved");
+        fs::rename(&old, &new).unwrap();
+        std::os::unix::fs::symlink(&new, &old).unwrap();
+        // Another recipe, so only the folder connects it to the part.
+        ws.add("other", "moved", plain_meta("github", "other"));
+
+        let index = ws.index();
+
+        assert_eq!(
+            index.cleanups(&index.linked_group("other")).protected,
+            vec![Protected {
+                recipe: "other".to_string(),
+                by: "foo+bar".to_string()
+            }]
+        );
     }
 
     #[test]

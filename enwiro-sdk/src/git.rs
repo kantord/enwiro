@@ -46,7 +46,10 @@ pub fn remove_worktree(repo_path: &Path, worktree_path: &Path) -> std::io::Resul
         return Ok(PruneOutcome::Kept { reason });
     }
 
+    // With `status.showUntrackedFiles=no` configured, the check would not see
+    // untracked files and removal would delete them.
     let output = git_in(repo_path)
+        .args(["-c", "status.showUntrackedFiles=normal"])
         .arg("worktree")
         .arg("remove")
         .arg(worktree_path)
@@ -407,6 +410,23 @@ mod tests {
         let reason = expect_kept(&repo_path, &wt_path);
 
         assert!(reason.contains("could not check"), "got: {reason}");
+    }
+
+    #[test]
+    fn keeps_untracked_files_even_when_git_is_configured_to_hide_them() {
+        let (_tmp, repo_path, wt_path) = repo_and_worktree();
+        git2::Repository::open(&repo_path)
+            .unwrap()
+            .config()
+            .unwrap()
+            .set_str("status.showUntrackedFiles", "no")
+            .unwrap();
+        std::fs::write(wt_path.join("untracked.txt"), b"mine").unwrap();
+
+        let reason = expect_kept(&repo_path, &wt_path);
+
+        assert!(reason.contains("uncommitted changes"), "got: {reason}");
+        assert!(wt_path.join("untracked.txt").exists());
     }
 
     const REPO: &str = "/home/u/repo";

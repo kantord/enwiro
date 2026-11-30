@@ -212,11 +212,18 @@ pub fn now_timestamp() -> i64 {
 /// Load per-environment metadata from its meta.json file.
 /// Returns default (empty) metadata on any error.
 pub fn load_env_meta(env_dir: &Path) -> EnvStats {
-    let meta_path = env_dir.join("meta.json");
-    fs::read_to_string(&meta_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    try_load_env_meta(env_dir).unwrap_or_default()
+}
+
+/// Like [`load_env_meta`], for callers that must not mistake unreadable
+/// metadata for an environment that records nothing. A missing file is not an
+/// error.
+pub fn try_load_env_meta(env_dir: &Path) -> io::Result<EnvStats> {
+    match fs::read_to_string(env_dir.join("meta.json")) {
+        Ok(contents) => Ok(serde_json::from_str(&contents)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EnvStats::default()),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn save_env_meta(env_dir: &Path, meta: &EnvStats) -> io::Result<()> {
