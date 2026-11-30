@@ -143,10 +143,12 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   composed environment whose work folder holds anything other than links does
   not qualify for automatic removal. Explicit removal deletes it, as today.
 - For the Git cookbook, ignored files are not unsaved work.
-- For the Git cookbook, commits on no branch, tag or remote branch are unsaved
-  work, and so is an unfinished rebase. The cookbook checks for them itself and
-  reports them as the reason for keeping the worktree, which the cookbook
-  interface already supports.
+- For the Git cookbook, a detached `HEAD` with commits that no branch, tag or
+  remote branch contains is unsaved work, and so is an unfinished rebase. The
+  cookbook checks for them itself and reports them as the reason for keeping the
+  worktree, which the cookbook interface already supports. Commits left behind by
+  switching away from a detached `HEAD`, or held only by a ref private to the
+  worktree, are not detected.
 - Files the user or an agent saved in the environment metadata folder are user
   work. Automatic removal may delete them only from a `done` environment.
   Explicit removal may delete them whatever the status, as today.
@@ -172,7 +174,8 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
   apply to it. A status the user sets is not overwritten by a cookbook.
 - Nothing an `evergreen` environment records is deleted: no cleanup is called
   for a recipe it records, or for a recipe whose cooked folder it records.
-  Removal prints a line for each cleanup it skips for this reason.
+  When a group is removed, a line is printed for each cleanup skipped for this
+  reason.
 - An `evergreen` environment is never a member of a linked group, and sharing
   something it records does not link other environments. With `notes`
   `evergreen`, an active `bar` does not keep `foo` through `foo+notes` and
@@ -180,9 +183,9 @@ The terms used here are defined in [`CONTEXT.md`](../../CONTEXT.md).
 - If any cleanup in the group keeps its resource or fails, every member's
   metadata folder stays.
 - Nothing is removed while any environment's metadata cannot be read, since it
-  could be `evergreen` or linked.
-- After a confirmation prompt, links and statuses are read again, and automatic
-  removal drops whatever no longer qualifies.
+  could be `evergreen` or linked. Such metadata is never overwritten.
+- Automatic removal checks each linked group again right before removing it, and
+  drops one that no longer qualifies.
 - The whole linked group is what gets removed; no member is primary. The group
   need not be a tree. Cleanup runs once for each distinct recipe in the
   members' records that no `evergreen` environment protects, and metadata

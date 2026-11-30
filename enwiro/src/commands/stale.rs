@@ -193,13 +193,7 @@ fn stale_prune<W: Write>(
 
     let workspaces_directory = Path::new(&context.config.workspaces_directory).to_path_buf();
     let active_env = std::env::var(ENWIRO_ENV_VAR).ok();
-    let mut index = EnvIndex::load(&workspaces_directory)?;
-    let mut selection = select_groups(
-        &workspaces_directory,
-        &index,
-        &done_names(&entries),
-        active_env.as_deref(),
-    );
+    let (_, selection) = select_now(context, args.days, active_env.as_deref())?;
     for line in &selection.skipped {
         writeln!(context.writer, "{line}").context("Could not write to output")?;
     }
@@ -226,18 +220,6 @@ fn stale_prune<W: Write>(
                 return Ok(());
             }
         }
-        // Anything can change while the prompt waits: statuses, use, links
-        // and files. Only what still qualifies is removed.
-        index = EnvIndex::load(&workspaces_directory)?;
-        let current = select_groups(
-            &workspaces_directory,
-            &index,
-            &done_names(&compute_stale_entries(context, args.days)?),
-            active_env.as_deref(),
-        );
-        for line in selection.keep_still_removable(&current) {
-            writeln!(context.writer, "{line}").context("Could not write to output")?;
-        }
     }
 
     let mut tally = PruneTally {
@@ -245,6 +227,20 @@ fn stale_prune<W: Write>(
         ..Default::default()
     };
     for group in &selection.removable {
+        // Anything can change while the prompt waits or an earlier group is
+        // cleaned up: statuses, use, links and files.
+        let (index, current) = select_now(context, args.days, active_env.as_deref())?;
+        if !current.removable.contains(group) {
+            for name in group {
+                writeln!(
+                    context.writer,
+                    "- {name}  skipped (changed since it was selected)"
+                )
+                .context("Could not write to output")?;
+            }
+            tally.skipped += group.len();
+            continue;
+        }
         let removal = remove_group(&workspaces_directory, &index, group, &context.cookbooks);
         write_removal(&mut context.writer, &removal)?;
         tally.record(&removal);
@@ -269,28 +265,29 @@ struct Selection {
     skipped: Vec<String>,
 }
 
-impl Selection {
-    /// Give up every group that `current` would no longer remove in the same
-    /// form, returning a line for each environment given up.
-    fn keep_still_removable(&mut self, current: &Selection) -> Vec<String> {
-        let (still, changed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.removable)
-            .into_iter()
-            .partition(|group| current.removable.contains(group));
-        self.removable = still;
-        let lines: Vec<String> = changed
-            .iter()
-            .flatten()
-            .map(|name| format!("- {name}  skipped (changed while waiting)"))
-            .collect();
-        self.skipped.extend(lines.iter().cloned());
-        lines
-    }
-}
-
 /// Why one environment holds back its whole linked group.
 struct Blocker {
     name: String,
     why: String,
+}
+
+/// What `stale prune` may remove as things stand, with the index that says
+/// what removing it has to clean up.
+fn select_now<W: Write>(
+    context: &CommandContext<W>,
+    days: i64,
+    active_env: Option<&str>,
+) -> anyhow::Result<(EnvIndex, Selection)> {
+    let workspaces_directory = Path::new(&context.config.workspaces_directory);
+    let index = EnvIndex::load(workspaces_directory)?;
+    let entries = compute_stale_entries(context, days)?;
+    let selection = select_groups(
+        workspaces_directory,
+        &index,
+        &done_names(&entries),
+        active_env,
+    );
+    Ok((index, selection))
 }
 
 /// The stale environments that are also `done`.
@@ -418,6 +415,7 @@ mod tests {
     };
     use crate::usage_stats::EnvStats;
     use enwiro_daemon::meta::UserIntentSignals;
+    use enwiro_sdk::client::CookbookTrait;
     use enwiro_sdk::cookbook::PruneOutcome;
     use rstest::rstest;
 
@@ -1170,45 +1168,111 @@ mod tests {
         assert!(temp_dir.path().exists());
     }
 
-    fn selection_now(context: &mut FakeContext) -> Selection {
-        let workspaces = Path::new(&context.config.workspaces_directory).to_path_buf();
-        let index = EnvIndex::load(&workspaces).unwrap();
-        let entries = compute_stale_entries(context, 30).unwrap();
-        select_groups(&workspaces, &index, &done_names(&entries), None)
+    /// Runs `during_cleanup` when asked to clean up the recipe `first`, the
+    /// way a user or a daemon can change things while a slow cleanup runs.
+    struct MeddlingCookbook {
+        during_cleanup: Box<dyn Fn()>,
+    }
+
+    impl CookbookTrait for MeddlingCookbook {
+        fn list_recipes(&self) -> anyhow::Result<Vec<enwiro_sdk::cookbook::Recipe>> {
+            Ok(vec![])
+        }
+        fn cook(&self, _recipe: &str) -> anyhow::Result<String> {
+            anyhow::bail!("not used in this test")
+        }
+        fn name(&self) -> &str {
+            "git"
+        }
+        fn prune(&self, recipe: &str) -> anyhow::Result<Option<PruneOutcome>> {
+            if recipe == "first" {
+                (self.during_cleanup)();
+            }
+            Ok(Some(PruneOutcome::Removed))
+        }
+    }
+
+    /// Prune two done environments, `first` before `second`, applying
+    /// `change` to the directory of `second` while `first` is cleaned up.
+    fn prune_while_changing_the_second(
+        context: &mut FakeContext,
+        second: &str,
+        change: impl Fn(&Path) + 'static,
+    ) {
+        done_env(context, "first", "first", 60);
+        let second_dir = Path::new(&context.config.workspaces_directory).join(second);
+        context.cookbooks.push(Box::new(MeddlingCookbook {
+            during_cleanup: Box::new(move || change(&second_dir)),
+        }));
+
+        stale(context, prune(30, true)).unwrap();
+
+        let output = context.get_output();
+        assert!(
+            output.contains("✓ first")
+                && output.contains(&format!(
+                    "- {second}  skipped (changed since it was selected)"
+                ))
+                && output.contains("Removed 1, kept 0, skipped 1."),
+            "got: {output}"
+        );
     }
 
     #[rstest]
-    fn test_stale_prune_gives_up_whatever_changed_after_it_was_selected(
+    fn test_stale_prune_gives_up_an_env_reopened_during_an_earlier_cleanup(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        done_env(&mut context, "second", "second", 40);
+
+        prune_while_changing_the_second(&mut context, "second", |env_dir| {
+            let mut meta = load_env_meta(env_dir);
+            meta.status = None;
+            write_meta(env_dir, &meta);
+        });
+
+        assert!(temp_dir.path().join("second").exists());
+    }
+
+    #[rstest]
+    fn test_stale_prune_gives_up_an_env_linked_during_an_earlier_cleanup(
+        context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
+    ) {
+        let (temp_dir, mut context, _, _) = context_object;
+        done_env(&mut context, "second", "second", 40);
+
+        prune_while_changing_the_second(&mut context, "second", |env_dir| {
+            let late = env_dir.with_file_name("late");
+            std::fs::create_dir(&late).unwrap();
+            write_meta(&late, &load_env_meta(env_dir));
+            let mut meta = load_env_meta(&late);
+            meta.status = None;
+            write_meta(&late, &meta);
+        });
+
+        assert!(temp_dir.path().join("second").exists());
+    }
+
+    #[rstest]
+    fn test_stale_prune_keeps_a_file_saved_during_an_earlier_cleanup(
         context_object: (tempfile::TempDir, FakeContext, AdapterLog, NotificationLog),
     ) {
         let (_temp_dir, mut context, _, _) = context_object;
-        for name in ["kept", "linked", "reopened", "used"] {
-            done_env(&mut context, name, name, 60);
-        }
         let wrapper = done_composed_env(&mut context, "a+b");
-        let mut selection = selection_now(&mut context);
+        // Idle for less time than `first`, so it is handled after it.
+        let env_dir = wrapper.parent().unwrap();
+        let mut meta = load_env_meta(env_dir);
+        meta.signals.activation_buffer = vec![(
+            crate::usage_stats::now_timestamp() - 40 * SECONDS_PER_DAY,
+            1.0,
+        )];
+        write_meta(env_dir, &meta);
 
-        done_env(&mut context, "late", "linked", 0);
-        let reopened = Path::new(&context.config.workspaces_directory).join("reopened");
-        let mut meta = load_env_meta(&reopened);
-        meta.status = None;
-        write_meta(&reopened, &meta);
-        let used = Path::new(&context.config.workspaces_directory).join("used");
-        let mut meta = load_env_meta(&used);
-        meta.signals.activation_buffer = vec![(crate::usage_stats::now_timestamp(), 1.0)];
-        write_meta(&used, &meta);
-        std::fs::write(wrapper.join("notes.md"), b"mine").unwrap();
+        prune_while_changing_the_second(&mut context, "a+b", |env_dir| {
+            std::fs::write(env_dir.join("a+b").join("notes.md"), b"mine").unwrap();
+        });
 
-        let current = selection_now(&mut context);
-        let mut lines = selection.keep_still_removable(&current);
-        lines.sort();
-
-        assert_eq!(
-            lines,
-            ["a+b", "linked", "reopened", "used"]
-                .map(|name| format!("- {name}  skipped (changed while waiting)"))
-        );
-        assert_eq!(selection.removable, [BTreeSet::from(["kept".to_string()])]);
+        assert!(wrapper.join("notes.md").exists());
     }
 
     #[rstest]

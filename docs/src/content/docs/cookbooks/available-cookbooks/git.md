@@ -93,6 +93,7 @@ Two things are **not** protected and are deleted with the worktree:
 - changes Git was told to overlook, with `git update-index --skip-worktree` or
   `--assume-unchanged`;
 - commits that only a ref private to the worktree (`refs/worktree/`) contains;
+- commits made on a detached `HEAD` that you have since switched away from;
 - other worktrees or repositories placed inside it under an ignored path,
   including their uncommitted changes.
 

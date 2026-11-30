@@ -226,7 +226,21 @@ pub fn try_load_env_meta(env_dir: &Path) -> io::Result<EnvStats> {
     }
 }
 
+/// Write `meta` as the environment's metadata.
+///
+/// Refuses to replace a file that cannot be read: `meta` would have been
+/// built from nothing, so saving it would erase what the file records, such as
+/// an `evergreen` status.
 pub fn save_env_meta(env_dir: &Path, meta: &EnvStats) -> io::Result<()> {
+    try_load_env_meta(env_dir).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "not overwriting {}, which cannot be read: {error}",
+                env_dir.join("meta.json").display()
+            ),
+        )
+    })?;
     let meta_path = env_dir.join("meta.json");
     enwiro_sdk::fs::atomic_write(&meta_path, serde_json::to_string(meta)?.as_bytes())
 }
@@ -490,6 +504,28 @@ mod tests {
 
         record_cook_metadata_per_env(&env_dir, "git", "a", None, None, "my-project");
         assert!(load_env_meta(&env_dir).parts.is_empty());
+    }
+
+    #[test]
+    fn no_writer_replaces_metadata_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_dir = dir.path().join("my-project");
+        fs::create_dir(&env_dir).unwrap();
+        let corrupt = r#"{"status":{"type":"evergreen"},"#;
+        fs::write(env_dir.join("meta.json"), corrupt).unwrap();
+
+        record_activation_per_env(&env_dir);
+        record_switch_per_env(&env_dir, now_timestamp());
+        record_prep_per_env(&env_dir);
+        record_cook_metadata_per_env(&env_dir, "git", "a", None, None, "my-project");
+        record_composed_parts_per_env(&env_dir, vec![part("a")]);
+        let error = save_env_meta(&env_dir, &EnvStats::default()).unwrap_err();
+
+        assert!(error.to_string().contains("meta.json"), "got: {error}");
+        assert_eq!(
+            fs::read_to_string(env_dir.join("meta.json")).unwrap(),
+            corrupt
+        );
     }
 
     #[test]
