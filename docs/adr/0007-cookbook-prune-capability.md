@@ -7,7 +7,8 @@ Accepted
 ## Context
 
 Removing an environment asks its cookbook to tear down what `cook` created
-(`prune_cookbook_resource` in `enwiro/src/commands/rm.rs`). The host ran
+(then `prune_cookbook_resource`, since replaced by `run_cleanups` in
+`enwiro/src/commands/rm.rs`). The host ran
 `prune` on every cookbook. A cookbook without that subcommand fails exactly
 like one whose cleanup crashed, so the host deleted the environment after any
 failure. The environment holds the only record of how to retry the cleanup:

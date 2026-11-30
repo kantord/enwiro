@@ -43,7 +43,8 @@ For a repository directory named `myrepo`, the cookbook offers:
   whatever branch it currently has checked out. Nothing is created or
   modified. Repositories are standing workspaces, so enwiro automatically
   marks them `evergreen`: they are never treated as finished work, unlike a
-  branch you eventually close out.
+  branch you eventually close out, and cannot be removed until you give them
+  another status.
 - **`myrepo@<branch>`** - a branch of the repository, local or remote.
   Activating it gives the branch its own separate working folder (a
   [git worktree](https://git-scm.com/docs/git-worktree)), leaving the
@@ -72,6 +73,29 @@ name (`myrepo@<worktree-name>`), not as a second `myrepo@<branch>` entry.
 This is also why a branch recipe disappears from the recipe list after you
 activate it: it has become an environment, and you will find it among your
 environments instead.
+
+## Removing a branch environment
+
+[Removing](/removing-environments/) a branch environment deletes its worktree.
+The branch and its commits stay in the repository. The cookbook keeps the
+worktree, and tells you how to proceed, when it has:
+
+- modified or untracked files,
+- commits that no branch, tag or remote branch contains (a detached `HEAD`),
+- an unfinished rebase or `git am`, or
+- a lock (`git worktree lock`).
+
+The GitHub cookbook's worktrees are treated the same way.
+
+Two things are **not** protected and are deleted with the worktree:
+
+- ignored files, such as build output or a local `.env`;
+- changes Git was told to overlook, with `git update-index --skip-worktree` or
+  `--assume-unchanged`;
+- commits that only a ref private to the worktree (`refs/worktree/`) contains;
+- commits made on a detached `HEAD` that you have since switched away from;
+- other worktrees or repositories placed inside it under an ignored path,
+  including their uncommitted changes.
 
 ## Cooking Behavior
 

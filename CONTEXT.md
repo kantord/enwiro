@@ -7,9 +7,54 @@ or multiplexer through adapters.
 ## Language
 
 **Environment**:
-A named directory holding a project's working files, in which applications
-can be launched. Its name is derived from the workspace name.
+A named place to do one piece of work, in which applications can be launched.
+It pairs a metadata folder with a work folder. Its name is derived from the
+workspace name.
 _Avoid_: enw (colloquial), workspace (that is the WM-side concept)
+
+**Environment metadata folder**:
+The folder belonging to one environment that holds what is recorded about it.
+_Avoid_: environment folder
+
+**Environment work folder**:
+The folder holding the user's work and data, where an environment's
+applications launch. It is what removal safety protects.
+_Avoid_: main folder, target folder
+
+**Explicit removal**:
+Removal of environments the user names. Asking for it is the permission.
+
+**Automatic removal**:
+Removal of environments that enwiro selects. It needs the extra permission of
+each being both done and stale.
+_Avoid_: pruning (also names a cookbook's cleanup)
+
+**Done**:
+A status saying that an environment's work is finished, and a soft permission
+to remove it. It is not enough for automatic removal on its own. It means the
+same whether the user or a cookbook set it. The permission covers user files in
+the environment metadata folder. It does not cover losing unsaved work in the
+environment work folder.
+
+**Unsaved work**:
+Work that removing an environment would destroy for good. What counts depends
+on the cookbook, and detecting it is not always reliable.
+
+**Stale**:
+Not used by the user for a long time.
+_Avoid_: old (reads as age since creation)
+
+**Linked environments**:
+Environments that enwiro's own records connect: the same recipe, the same work
+folder, or one composed from another's recipe or work folder. What lies inside
+a work folder never links them. They are not independent: explicit removal must
+name all of them, and automatic removal needs all of them to qualify. An
+evergreen environment, and anything it records, links nothing.
+
+**Evergreen**:
+A status for an environment that is never finished. The environment cannot be
+removed while it has this status, nothing it records is deleted, and it keeps no
+other environment from being removed.
 
 **Workspace**:
 The window-manager or multiplexer container (i3 workspace, tmux session)
@@ -17,7 +62,7 @@ that an environment is presented in. Managed through the adapter.
 _Avoid_: environment
 
 **Recipe**:
-A description of how to create an environment, offered by a cookbook.
+A description of how to produce a work folder, offered by a cookbook.
 
 **Description** (`meta.json` field):
 The one-line label meant to convey an environment's goal in adapter UIs
@@ -37,15 +82,16 @@ today, and is a strictly weaker stand-in for the same idea.
 A plugin that lists recipes and can cook them.
 
 **Cooking**:
-Materializing a recipe into an environment. Synchronous work owned by
+Producing a work folder from a recipe, done by a cookbook. Enwiro then creates
+an environment around one or more cooked folders. Synchronous work owned by
 activation; a cook is either finished or not, there is no observable
 in-progress state.
 _Avoid_: provisioning, preparing (UI copy may say "preparing")
 
 **Activation**:
 Switching to (creating if needed) the workspace for an environment and
-cooking the environment if it does not exist yet. The sole owner of cooking
-in interactive flows.
+creating the environment, which cooks its recipes, if it does not exist yet.
+The sole owner of cooking in interactive flows.
 
 **Adapter**:
 The integration that talks to the window manager or multiplexer: it resolves

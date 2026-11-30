@@ -24,6 +24,7 @@ export default defineConfig({
       sidebar: [
         { slug: 'index' },
         { slug: 'activating-workspaces' },
+        { slug: 'removing-environments' },
         { slug: 'launching-apps' },
         { slug: 'reference/cli' },
         { slug: 'development-setup' },

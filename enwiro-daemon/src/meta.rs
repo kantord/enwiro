@@ -65,6 +65,11 @@ pub struct EnvStats {
     /// same-named symlink is always used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_folder: Option<String>,
+    /// What a composed environment (#375) was cooked from, one entry per
+    /// part: removal links and cleans up by these (ADR-0008). Empty for
+    /// every other environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<CookedPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -79,6 +84,15 @@ pub struct EnvStats {
 }
 
 pub use enwiro_sdk::goal::GoalDetail;
+
+/// One part of a composed environment, as it was cooked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookedPart {
+    pub cookbook: String,
+    pub recipe: String,
+    /// The folder the cookbook returned, canonicalized.
+    pub folder: String,
+}
 
 /// Who last wrote an environment's `description` (ADR-0006).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,14 +212,35 @@ pub fn now_timestamp() -> i64 {
 /// Load per-environment metadata from its meta.json file.
 /// Returns default (empty) metadata on any error.
 pub fn load_env_meta(env_dir: &Path) -> EnvStats {
-    let meta_path = env_dir.join("meta.json");
-    fs::read_to_string(&meta_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    try_load_env_meta(env_dir).unwrap_or_default()
 }
 
+/// Like [`load_env_meta`], for callers that must not mistake unreadable
+/// metadata for an environment that records nothing. A missing file is not an
+/// error.
+pub fn try_load_env_meta(env_dir: &Path) -> io::Result<EnvStats> {
+    match fs::read_to_string(env_dir.join("meta.json")) {
+        Ok(contents) => Ok(serde_json::from_str(&contents)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EnvStats::default()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Write `meta` as the environment's metadata.
+///
+/// Refuses to replace a file that cannot be read: `meta` would have been
+/// built from nothing, so saving it would erase what the file records, such as
+/// an `evergreen` status.
 pub fn save_env_meta(env_dir: &Path, meta: &EnvStats) -> io::Result<()> {
+    try_load_env_meta(env_dir).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "not overwriting {}, which cannot be read: {error}",
+                env_dir.join("meta.json").display()
+            ),
+        )
+    })?;
     let meta_path = env_dir.join("meta.json");
     enwiro_sdk::fs::atomic_write(&meta_path, serde_json::to_string(meta)?.as_bytes())
 }
@@ -285,6 +320,9 @@ pub fn record_prep_per_env(env_dir: &Path) {
 /// one (#756): `None` leaves whatever goal is already recorded untouched, so
 /// a manually-set goal (`enw goal set`) survives a re-cook of a recipe that
 /// doesn't have a goal opinion.
+///
+/// `parts` is cleared, since this cook replaces whatever was there before;
+/// a composed cook records its own with [`record_composed_parts_per_env`].
 pub fn record_cook_metadata_per_env(
     env_dir: &Path,
     cookbook: &str,
@@ -297,6 +335,7 @@ pub fn record_cook_metadata_per_env(
     meta.cookbook = Some(cookbook.to_string());
     meta.recipe = Some(recipe.to_string());
     meta.main_folder = Some(main_folder.to_string());
+    meta.parts.clear();
     if let Some(d) = description {
         meta.description = Some(d.to_string());
         meta.description_source = Some(DescriptionSource::Auto);
@@ -304,6 +343,15 @@ pub fn record_cook_metadata_per_env(
     if let Some(g) = goal {
         meta.goal = Some(g.clone());
     }
+    if let Err(e) = save_env_meta(env_dir, &meta) {
+        tracing::warn!(error = %e, "Could not save environment metadata");
+    }
+}
+
+/// Record what a composed environment was cooked from. Best-effort.
+pub fn record_composed_parts_per_env(env_dir: &Path, parts: Vec<CookedPart>) {
+    let mut meta = load_env_meta(env_dir);
+    meta.parts = parts;
     if let Err(e) = save_env_meta(env_dir, &meta) {
         tracing::warn!(error = %e, "Could not save environment metadata");
     }
@@ -435,6 +483,57 @@ mod tests {
             1,
             "prep_buffer must hold only the latest event"
         );
+    }
+
+    fn part(recipe: &str) -> CookedPart {
+        CookedPart {
+            cookbook: "git".to_string(),
+            recipe: recipe.to_string(),
+            folder: format!("/work/{recipe}"),
+        }
+    }
+
+    #[test]
+    fn composed_parts_are_saved_and_cleared_by_the_next_cook() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_dir = dir.path().join("my-project");
+        fs::create_dir(&env_dir).unwrap();
+
+        record_composed_parts_per_env(&env_dir, vec![part("a"), part("b")]);
+        assert_eq!(load_env_meta(&env_dir).parts, vec![part("a"), part("b")]);
+
+        record_cook_metadata_per_env(&env_dir, "git", "a", None, None, "my-project");
+        assert!(load_env_meta(&env_dir).parts.is_empty());
+    }
+
+    #[test]
+    fn no_writer_replaces_metadata_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_dir = dir.path().join("my-project");
+        fs::create_dir(&env_dir).unwrap();
+        let corrupt = r#"{"status":{"type":"evergreen"},"#;
+        fs::write(env_dir.join("meta.json"), corrupt).unwrap();
+
+        record_activation_per_env(&env_dir);
+        record_switch_per_env(&env_dir, now_timestamp());
+        record_prep_per_env(&env_dir);
+        record_cook_metadata_per_env(&env_dir, "git", "a", None, None, "my-project");
+        record_composed_parts_per_env(&env_dir, vec![part("a")]);
+        let error = save_env_meta(&env_dir, &EnvStats::default()).unwrap_err();
+
+        assert!(error.to_string().contains("meta.json"), "got: {error}");
+        assert_eq!(
+            fs::read_to_string(env_dir.join("meta.json")).unwrap(),
+            corrupt
+        );
+    }
+
+    #[test]
+    fn meta_without_parts_still_loads() {
+        let meta: EnvStats =
+            serde_json::from_str(r#"{"cookbook":"composed","recipe":"a+b"}"#).unwrap();
+        assert_eq!(meta.recipe.as_deref(), Some("a+b"));
+        assert!(meta.parts.is_empty());
     }
 
     #[test]

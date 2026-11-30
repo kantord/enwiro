@@ -181,9 +181,20 @@ scratch directory). This subcommand is **optional**: implement it only if
 your cookbook creates something on disk that should go away with its
 environment, and declare it with the `prune` capability in your
 [`metadata`](#metadata) output. Enwiro never runs `prune` on a cookbook that
-does not declare it. For one that does, enwiro calls it when an environment is removed (`enw rm`,
-`enw stale prune`), before the environment itself is deleted, and gives it
-55 seconds.
+does not declare it. For one that does, enwiro calls it when environments are
+removed (`enw rm`, `enw stale prune`), before the environments themselves are
+deleted, and gives it 55 seconds.
+
+Calls are per recipe, not per environment:
+
+- Environments that share a recipe or a folder are removed together, with one
+  call for each distinct recipe among them.
+- The recipe may have no environment of its own: removing `foo+bar` calls
+  `prune` for `foo` and for `bar`.
+- Calls run in order of recipe name and stop at the first that is not removed.
+  The earlier ones have already happened, and are repeated on a retry.
+- Enwiro does not call `prune` for a recipe, or a recipe whose folder, an
+  `evergreen` environment uses.
 
 Print a JSON object to stdout and exit 0:
 
@@ -197,7 +208,7 @@ Everything is gone.
 {"status": "kept", "reason": "uncommitted changes in /path/wt - commit or discard them, or run: git -C '/path/repo' worktree remove --force '/path/wt'"}
 ```
 
-You could not (or must not) remove it. Enwiro keeps the environment, so the
+You could not (or must not) remove it. Enwiro keeps the environments, so the
 user can run the removal again once they have dealt with it. Enwiro prints
 `reason` verbatim on one line, and knows nothing about what it means, so say
 which resource is affected and, if there is one, how the user can fix it.
@@ -287,7 +298,7 @@ something changes, then go back to sleep. Each line is one of two kinds:
   without the user running `enw mark` by hand. The two statuses a cookbook may
   send are `{"type":"done"}` (the work is finished, e.g. the branch was merged)
   and `{"type":"evergreen"}` (an environment that is never "finished", like a
-  dotfiles or notes directory).
+  dotfiles or notes directory, and that enwiro therefore refuses to remove).
 
 **Cookbooks only ever set `done` or `evergreen`.** The `active` and `waiting`
 statuses are the user's - they set those by hand with `enw mark`, and a cookbook

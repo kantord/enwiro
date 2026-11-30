@@ -23,7 +23,7 @@ pub struct Environment {
 /// envs cooked before main_folder was written unconditionally. Once enough
 /// time has passed that no such env is still in use, delete the fallback and
 /// require main_folder to resolve.
-fn resolve_project_symlink(env_dir: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_project_symlink(env_dir: &Path, id: &str) -> Option<PathBuf> {
     let meta = enwiro_daemon::meta::load_env_meta(env_dir);
     if let Some(main_folder) = meta.main_folder
         && is_plain_component(&main_folder)
