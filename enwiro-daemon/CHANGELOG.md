@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.30](https://github.com/kantord/enwiro/compare/enwiro-daemon-v0.0.29...enwiro-daemon-v0.0.30) - 2026-11-30
+
+### Fixed
+
+- batch of bugfixes for `enw stale` ([#955](https://github.com/kantord/enwiro/pull/955))
+- keep environments when cookbook cleanup fails ([#947](https://github.com/kantord/enwiro/pull/947))
+- *(deps)* update rust crate jiff to v1 ([#927](https://github.com/kantord/enwiro/pull/927))
+- *(deps)* update patch updates ([#940](https://github.com/kantord/enwiro/pull/940))
+
 ## [0.0.29](https://github.com/kantord/enwiro/compare/enwiro-daemon-v0.0.28...enwiro-daemon-v0.0.29) - 2026-11-25
 
 ### Fixed
