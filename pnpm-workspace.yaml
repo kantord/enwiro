@@ -30,3 +30,4 @@ onlyBuiltDependencies: []
 overrides:
   hono@<4.12.25: ^4.12.25
   js-yaml@>=4.0.0 <4.3.1: ^5.0.0
+  cross-spawn@>=7.0.0 <7.1.0: ^7.1.0
