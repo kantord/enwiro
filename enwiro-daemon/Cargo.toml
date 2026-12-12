@@ -32,7 +32,7 @@ container-wrap = ["dep:which"]
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-jiff = { version = "1.0.3", default-features = false, features = ["std", "serde"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 dirs = "7"
 enwiro-sdk.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
@@ -41,12 +41,12 @@ jsonrpsee = { version = "=0.26.2", default-features = false, features = ["server
 libc = "0.2.191"
 optative-process-pool = "0.0.9"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 system-idle-time = "1.0.4"
 tokio = { version = "1.54.1", default-features = false, features = ["net", "io-util", "rt", "rt-multi-thread", "macros", "sync", "time", "process", "signal"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
 tracing.workspace = true
-which = { version = "8.0.6", optional = true }
+which = { version = "8.0.7", optional = true }
 
 [dev-dependencies]
 proptest = "=1.12.0"
