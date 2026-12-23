@@ -19,7 +19,7 @@ home.workspace = true
 http = "1.5.0"
 jsonrpsee = { version = "=0.26.2", default-features = false, features = ["macros", "async-client", "server-core"] }
 leon = "3.0.3"
-git2 = { version = "0.21.0", optional = true }
+git2 = { version = "0.22.0", optional = true }
 rand = "0.10.4"
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
