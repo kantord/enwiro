@@ -24,9 +24,9 @@ repository = "https://github.com/kantord/enwiro"
 enwiro-sdk = { path = "enwiro-sdk", version = "0.14.0" }
 enwiro-daemon = { path = "enwiro-daemon", version = "0.0.30" }
 home = "0.5.12"
-tracing = "0.1.44"
-tracing-appender = "0.2.5"
-tracing-subscriber = "0.3.23"
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = "0.3.24"
 
 [profile.release]
 opt-level = 'z'     # Optimize for size
